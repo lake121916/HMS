@@ -13,9 +13,8 @@ import {
   Activity, Heart, Thermometer, Wind,
   Weight, Ruler, RefreshCw,
   UserCheck, Stethoscope, Clock, CheckCircle2, AlertOctagon,
-  ChevronRight, Eye, Search, FileText, QrCode
+  ChevronRight, Eye, Search, FileText
 } from 'lucide-react';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import PatientJourneyHandoff from '../components/workflow/PatientJourneyHandoff';
 import PatientIdentityBanner from '../components/PatientIdentityBanner';
 import offlineVitalsService from '../services/offlineVitalsService';
@@ -163,7 +162,6 @@ const TriageDashboard: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState('');
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
 
   const urlPatientId = searchParams.get('patient_id');
 
@@ -178,24 +176,6 @@ const TriageDashboard: React.FC = () => {
       }
     }
   }, [urlPatientId, encounters]);
-
-  const handleScanVerified = (result: any) => {
-    setShowScannerModal(false);
-    const patient = result?.patient;
-    if (!patient) return;
-    const match = encounters.find(e => e.patient_id === patient.id || (
-      e.first_name?.toLowerCase() === patient.first_name?.toLowerCase() &&
-      e.last_name?.toLowerCase() === patient.last_name?.toLowerCase()
-    ));
-    if (match) {
-      selectPatient(match);
-      setStageTab('in_triage');
-      showToast('success', `Identified patient ${patient.first_name} ${patient.last_name}. Triage assessment opened.`);
-    } else {
-      setSearch(`${patient.first_name} ${patient.last_name}`);
-      showToast('success', `Identified patient: ${patient.first_name} ${patient.last_name} (${patient.mrn || 'ID #' + patient.id})`);
-    }
-  };
 
   const [vitals, setVitals] = useState({
     temperature: '',
@@ -425,15 +405,6 @@ const TriageDashboard: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-9 px-3.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <QrCode className="w-4 h-4" />
-            <span>Scan Wristband</span>
-          </button>
-
           <button
             type="button"
             onClick={fetchAllData}
@@ -1279,15 +1250,6 @@ const TriageDashboard: React.FC = () => {
             </button>
           </div>
         </div>
-      )}
-      {/* ── Triage QR Scanner Modal ── */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          onPatientVerified={handleScanVerified}
-          continueLabel="Open Triage Assessment"
-        />
       )}
     </div>
   );

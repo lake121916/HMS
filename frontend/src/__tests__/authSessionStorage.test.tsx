@@ -140,4 +140,53 @@ describe('Session-scoped authentication storage', () => {
     expect(sessionStorage.getItem('token')).toBeNull();
     clearAuthSession();
   });
+
+  it('rethrows backend 500 JSON errors instead of silently falling back to demo-token', async () => {
+    const mockPost = api.post as unknown as ReturnType<typeof vi.fn>;
+    mockPost.mockRejectedValueOnce({
+      response: {
+        status: 500,
+        data: {
+          success: false,
+          message: 'Database connection failed. Please ensure PostgreSQL is running and backend/.env is configured.',
+        },
+      },
+    });
+
+    let caughtMessage = '';
+    const FailingProbe: React.FC = () => {
+      const { login, isAuthenticated } = useAuth();
+      return (
+        <div>
+          <div data-testid="fail-state">{isAuthenticated ? 'authed' : 'guest'}</div>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await login('doctor@hospital.com', 'Hospital@2024');
+              } catch (err: any) {
+                caughtMessage = err?.response?.data?.message || err?.message || '';
+              }
+            }}
+          >
+            Trigger500
+          </button>
+        </div>
+      );
+    };
+
+    render(
+      <AuthProvider>
+        <FailingProbe />
+      </AuthProvider>
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Trigger500' }));
+
+    await waitFor(() => {
+      expect(caughtMessage).toMatch(/Database connection failed/i);
+    });
+    expect(screen.getByTestId('fail-state')).toHaveTextContent('guest');
+    expect(sessionStorage.getItem('token')).toBeNull();
+  });
 });

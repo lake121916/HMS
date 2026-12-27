@@ -1,11 +1,10 @@
 /**
- * Procedure orders route — with automatic billing
+ * Procedure orders route
  */
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
-const billing = require('../services/billingService');
 const { notifyRoles, notifyUsers, notifyPatientUser, resolvePatientSummary } = require('../services/notificationService');
 
 // GET all procedure orders
@@ -55,16 +54,6 @@ router.post('/', authenticate, authorize('doctor', 'admin', 'super_admin'), asyn
     );
     const order = result.rows[0];
 
-    // ── Auto-billing ─────────────────────────────────────────
-    const { alreadyExisted, invoice } = await billing.billProcedure({
-      procedureOrderId: order.id,
-      patientId: patient_id,
-      encounterId: encounter_id || null,
-      doctorId,
-      procedureName: procedure_name,
-      createdBy: req.user.id
-    });
-
     // Update encounter status
     if (encounter_id) {
       await pool.query(
@@ -84,22 +73,11 @@ router.post('/', authenticate, authorize('doctor', 'admin', 'super_admin'), asyn
         metadata: { procedure_order_id: order.id },
         excludeUserId: req.user.id
       }).catch(() => {});
-      if (invoice && !alreadyExisted) {
-        notifyRoles({
-          roles: ['cashier'],
-          patientId: patient_id,
-          type: 'payment',
-          title: 'Procedure Order Billed',
-          message: `Procedure "${procedure_name}" for ${pat.name} added to pending invoice.`,
-          metadata: { procedure_order_id: order.id, invoice_id: invoice.id },
-          excludeUserId: req.user.id
-        }).catch(() => {});
-      }
     }).catch(() => {});
 
     res.status(201).json({
       success: true,
-      data: { order, invoiceBilled: !alreadyExisted, invoice }
+      data: { order }
     });
   } catch (err) {
     console.error(err);

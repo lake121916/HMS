@@ -17,8 +17,6 @@ import { useRoleAccess } from '../../hooks/useRoleAccess';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { getDashboardRouteForRole } from '../../utils/roleRoutes';
-import PrinterSettingsModal from '../common/PrinterSettingsModal';
-import WristbandScannerModal from '../WristbandScannerModal';
 import CriticalAlertChimeModal from '../CriticalAlertChimeModal';
 import ProfileAvatar from '../ProfileAvatar';
 import HospitalLogo from '../HospitalLogo';
@@ -26,13 +24,13 @@ import api from '../../services/api';
 import { getHospitalSocket } from '../../services/socket';
 import { getUserDisplayName, getUserInitials } from '../../utils/format';
 import {
-  LayoutDashboard, Users, User, Stethoscope, Calendar, Clock, LogOut, Menu, X,
+  Home, Users, User, Stethoscope, Calendar, Clock, LogOut, Menu, X,
   Activity, Pill, FlaskConical, Bed, FileText, Shield, ShieldCheck,
   BarChart2, CreditCard, Settings, Bell,
-  Palette, Sun, Moon, RefreshCw,
+  Palette, Sun, Moon,
   UserCheck, Building2, Receipt, Package, Scan,
-  ChevronLeft, ChevronRight, ChevronDown, Printer, KeyRound,
-  Baby, GraduationCap, BookOpen, Landmark, History
+  ChevronLeft, ChevronRight, ChevronDown, Lock, ArrowLeftRight,
+  Baby, GraduationCap, BookOpen, Landmark, History, ClipboardList, Upload
 } from 'lucide-react';
 
 export interface NavItem {
@@ -64,7 +62,7 @@ export interface GlobalNavigationProps {
 export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) => {
   const { user, logout } = useAuth();
   const { showToast } = useToast();
-  const { isDark, setIsDark, hue, saturation, setHue, setSaturation, resetTheme } = useTheme();
+  const { isDark, setIsDark } = useTheme();
   const { can } = useRoleAccess();
   const location = useLocation();
   const navigate = useNavigate();
@@ -77,17 +75,18 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     institutional_affairs: location.pathname.startsWith('/board')
   });
   const [notifOpen, setNotifOpen] = useState(false);
-  const [themeOpen, setThemeOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
-  const [patientScannerOpen, setPatientScannerOpen] = useState(false);
-  const [printerModalOpen, setPrinterModalOpen] = useState(false);
 
   // Notifications State
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const seenNotifIdsRef = React.useRef<Set<number>>(new Set());
+  const locallyReadIdsRef = React.useRef<Set<number>>(new Set());
   const unreadCount = notifications.filter((n: Notification) => !n.is_read).length;
+
+  useEffect(() => {
+    locallyReadIdsRef.current.clear();
+  }, [user?.id]);
 
   useEffect(() => {
     notifications.forEach((n) => {
@@ -100,6 +99,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     triage: 0,
     doctorQueue: 0,
     labPending: 0,
+    radiologyPending: 0,
     pharmacyPending: 0,
     cashierPending: 0,
     activeAdmissions: 0
@@ -142,15 +142,18 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
         if (incoming.user_id && Number(incoming.user_id) !== Number(user.id)) {
           return;
         }
-        const isFirstSeen = !seenNotifIdsRef.current.has(incoming.id);
-        seenNotifIdsRef.current.add(incoming.id);
+        const normalizedIncoming = locallyReadIdsRef.current.has(Number(incoming.id))
+          ? { ...incoming, is_read: true }
+          : incoming;
+        const isFirstSeen = !seenNotifIdsRef.current.has(normalizedIncoming.id);
+        seenNotifIdsRef.current.add(normalizedIncoming.id);
         setNotifications(prev => {
-          if (prev.some(n => n.id === incoming.id)) return prev;
-          return [incoming, ...prev];
+          if (prev.some(n => n.id === normalizedIncoming.id)) return prev;
+          return [normalizedIncoming, ...prev];
         });
-        if (isFirstSeen) {
-          const toastKind = incoming.type === 'alert' ? 'warning' : 'info';
-          showToast(toastKind, `${incoming.title}: ${incoming.message}`, 6000);
+        if (isFirstSeen && !normalizedIncoming.is_read) {
+          const toastKind = normalizedIncoming.type === 'alert' ? 'warning' : 'info';
+          showToast(toastKind, `${normalizedIncoming.title}: ${normalizedIncoming.message}`, 6000);
         }
       } else {
         fetchNotifications();
@@ -180,6 +183,9 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     socket.on('lab-result-ready', handleQueueOrAssignment);
     socket.on('opd-queue-update', handleQueueOrAssignment);
     socket.on('new-lab-order', handleBroadcastRefresh);
+    socket.on('new-radiology-order', handleBroadcastRefresh);
+    socket.on('radiology-submitted', handleBroadcastRefresh);
+    socket.on('radiology-report-ready', handleBroadcastRefresh);
     socket.on('new-prescription-order', handleBroadcastRefresh);
     socket.on('emergency:alert', handleBroadcastRefresh);
     socket.on('opd-referral-created', handleBroadcastRefresh);
@@ -191,6 +197,9 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       socket?.off('lab-result-ready', handleQueueOrAssignment);
       socket?.off('opd-queue-update', handleQueueOrAssignment);
       socket?.off('new-lab-order', handleBroadcastRefresh);
+      socket?.off('new-radiology-order', handleBroadcastRefresh);
+      socket?.off('radiology-submitted', handleBroadcastRefresh);
+      socket?.off('radiology-report-ready', handleBroadcastRefresh);
       socket?.off('new-prescription-order', handleBroadcastRefresh);
       socket?.off('emergency:alert', handleBroadcastRefresh);
       socket?.off('opd-referral-created', handleBroadcastRefresh);
@@ -204,9 +213,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       const target = e.target as Element | null;
       if (!target || typeof target.closest !== 'function') return;
       if (!target.closest('[data-notif-panel]')) setNotifOpen(false);
-      if (!target.closest('[data-theme-panel]')) setThemeOpen(false);
       if (!target.closest('[data-profile-panel]')) setProfileOpen(false);
-      if (!target.closest('[data-settings-panel]')) setSettingsOpen(false);
     };
     document.addEventListener('click', handleClickOutside);
     return () => document.removeEventListener('click', handleClickOutside);
@@ -215,7 +222,11 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
   const fetchNotifications = async () => {
     try {
       const res = await api.get('/notifications');
-      const list = res.data.data.notifications || [];
+      const list = (res.data.data.notifications || []).map((item: Notification) =>
+        locallyReadIdsRef.current.has(Number(item.id))
+          ? { ...item, is_read: true }
+          : item
+      );
       setNotifications(list);
     } catch {
       // offline or unauthenticated fallback
@@ -223,27 +234,31 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
   };
 
   const fetchWorkloadMetrics = async () => {
-    if (!user || user.role === 'patient') return;
+    if (!user) return;
     try {
-      const res = await api.get('/dashboard');
-      const d = res.data?.data || {};
+      const workloadRes = await api.get('/workload/summary');
+      const w = workloadRes.data?.data?.counts || {};
       setWorkloadCounts({
-        triage: Number(d.waitingPatients || d.triageQueue || 0),
-        doctorQueue: Number(d.waitingForDoctor || 0),
-        labPending: Number(d.pendingLabTests || 0),
-        pharmacyPending: Number(d.pendingPrescriptions || 0),
-        cashierPending: Number(d.unpaidInvoices || 0),
-        activeAdmissions: Number(d.occupiedBeds || 0)
+        triage: Number(w.triage || 0),
+        doctorQueue: Number(w.doctorQueue || 0),
+        labPending: Number(w.labPending || 0),
+        radiologyPending: Number(w.radiologyPending || 0),
+        pharmacyPending: Number(w.pharmacyPending || 0),
+        cashierPending: Number(w.cashierPending || 0),
+        activeAdmissions: Number(w.activeAdmissions || 0)
       });
     } catch {
-      // dashboard offline fallback
+      // workload metrics offline fallback
     }
   };
 
   const markAllRead = async () => {
     try {
-      await api.put('/notifications/read-all');
+      notifications.forEach(n => {
+        if (n?.id != null) locallyReadIdsRef.current.add(Number(n.id));
+      });
       setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
+      await api.put('/notifications/read-all');
     } catch (e) {
       console.error(e);
     }
@@ -291,6 +306,10 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       return '/lab-tests';
     }
 
+    if (role === 'radiology_technician') {
+      return '/radiology-technician';
+    }
+
     if (role === 'pharmacist') {
       if (combined.includes('stock') || combined.includes('inventory') || combined.includes('batch')) {
         return '/inventory';
@@ -320,9 +339,10 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       case 'prescription':
         return '/prescriptions';
       case 'payment':
-        return role === 'patient' ? '/invoices' : '/payments';
+        return '/payments';
       case 'admission':
       case 'discharge':
+        if (role === 'ward_nurse') return '/beds';
         return '/admissions';
       case 'system':
       case 'alert':
@@ -334,9 +354,6 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
         if (role === 'hospital_manager' || role === 'admin' || role === 'super_admin') {
           return '/opd/smart-queue';
         }
-        if (role === 'patient') {
-          return '/patient-portal';
-        }
         return null;
       default:
         return null;
@@ -344,11 +361,16 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
   };
 
   const handleNotificationClick = async (n: Notification) => {
+    if (n?.id != null) {
+      locallyReadIdsRef.current.add(Number(n.id));
+    }
     if (!n.is_read) {
-      setNotifications(prev => prev.map(item => (item.id === n.id ? { ...item, is_read: true } : item)));
-      api.put(`/notifications/${n.id}/read`).catch(() => {});
+      setNotifications(prev => prev.map(item => (Number(item.id) === Number(n.id) ? { ...item, is_read: true } : item)));
     }
     setNotifOpen(false);
+    if (!n.is_read && n?.id != null) {
+      await api.put(`/notifications/${n.id}/read`).catch(() => {});
+    }
     const target = getNotificationRoute(n);
     if (target) {
       navigate(target);
@@ -362,37 +384,14 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     if (role === 'super_admin') return 'Super Admin';
     if (role === 'doctor') return 'Doctor';
     if (role === 'nurse') return 'Nurse';
+    if (role === 'admission_officer') return 'Admission Officer';
+    if (role === 'ward_nurse') return 'Ward Nurse';
     if (role === 'pharmacist') return 'Pharmacist';
     if (role === 'lab_technician') return 'Lab Technician';
+    if (role === 'radiology_technician') return 'Radiology Technician';
     if (role === 'cashier') return 'Cashier';
     if (role === 'receptionist') return 'Receptionist';
-    if (role === 'patient') return 'Patient';
     return role.replace(/_/g, ' ');
-  };
-
-  const getRoleColor = (role: string) => {
-    switch (role) {
-      case 'super_admin': return 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300';
-      case 'hospital_manager': return 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300';
-      case 'opd_coordinator': return 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300';
-      case 'doctor': return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300';
-      case 'nurse': return 'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-300';
-      case 'receptionist': return 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300';
-      case 'lab_technician': return 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/40 dark:text-cyan-300';
-      case 'pharmacist': return 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300';
-      case 'cashier': return 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300';
-      default: return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
-    }
-  };
-
-  // Nav building blocks
-  const QR_SCANNER_NAV_ITEM: NavItem = {
-    id: 'qr_scanner',
-    name: 'Patient QR Scanner',
-    href: '/qr-scanner',
-    icon: Scan,
-    group: 'Daily Workbench',
-    translationKey: 'nav.qr_scanner'
   };
 
   const allBoardItems: NavItem[] = [
@@ -425,9 +424,8 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     switch (role) {
       case 'receptionist':
         return [
-          { id: 'reception_dashboard', name: 'Dashboard', href: '/reception', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'reception_dashboard', name: 'Dashboard', href: '/reception', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'reception_workflow', name: 'Patient Intake', href: '/reception-workflow', icon: UserCheck, group: 'Daily Workbench', translationKey: 'nav.reception' },
-          QR_SCANNER_NAV_ITEM,
           { id: 'patients', name: 'Patient Directory', href: '/patients', icon: Users, group: 'Records & Schedule', permission: 'patients:view', translationKey: 'nav.patients' },
           { id: 'visit_history', name: 'Visit History', href: '/visit-history', icon: History, group: 'Records & Schedule', permission: 'visit_history:view', translationKey: 'nav.visit_history' },
           { id: 'appointments', name: 'Appointments', href: '/appointments', icon: Calendar, group: 'Records & Schedule', permission: 'appointments:view', translationKey: 'nav.appointments' }
@@ -435,34 +433,66 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
 
       case 'nurse':
         return [
-          { id: 'nurse_dashboard', name: 'Dashboard', href: '/nurse', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'nurse_dashboard', name: 'Dashboard', href: '/nurse', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'vitals', name: 'Vital Signs & Triage', href: '/vitals', icon: Activity, group: 'Daily Workbench', permission: 'vitals:view', translationKey: 'nav.vitals' },
           { id: 'beds', name: 'Ward & Bed Management', href: '/beds', icon: Bed, group: 'Records & Schedule', permission: 'beds:view', translationKey: 'nav.beds' },
           { id: 'admissions', name: 'Inpatient Admissions', href: '/admissions', icon: Bed, group: 'Records & Schedule', permission: 'admissions:view', translationKey: 'nav.admissions' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 
+      case 'admission_officer':
+        return [
+          { id: 'admission_dashboard', name: 'Dashboard', href: '/admissions', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'beds', name: 'Bed Availability & Assignment', href: '/beds', icon: Bed, group: 'Daily Workbench', permission: 'beds:view', translationKey: 'nav.beds' },
+          { id: 'patients', name: 'Patient Records', href: '/patients', icon: Users, group: 'Records & Schedule', permission: 'patients:view', translationKey: 'nav.patients' },
+          { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
+        ];
+
+      case 'ward_nurse':
+        return [
+          { id: 'ward_dashboard', name: 'Dashboard', href: '/beds', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'admissions', name: 'Ward Arrivals & Admissions', href: '/admissions', icon: Bed, group: 'Daily Workbench', permission: 'admissions:view', translationKey: 'nav.admissions' },
+          { id: 'vitals', name: 'Vital Signs', href: '/vitals', icon: Activity, group: 'Records & Schedule', permission: 'vitals:view', translationKey: 'nav.vitals' },
+          { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
+        ];
+
       case 'doctor':
         return [
-          { id: 'doctor_dashboard', name: 'Dashboard', href: '/doctor', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'doctor_dashboard', name: 'Dashboard', href: '/doctor', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'consultation', name: 'Clinical Consultations', href: '/consultation', icon: Stethoscope, group: 'Daily Workbench', translationKey: 'nav.consultations' },
           { id: 'prescriptions', name: 'Prescriptions', href: '/prescriptions', icon: Pill, group: 'Records & Schedule', permission: 'prescriptions:view', translationKey: 'nav.prescriptions' },
           { id: 'lab_tests', name: 'Laboratory Orders', href: '/lab-tests', icon: FlaskConical, group: 'Records & Schedule', permission: 'lab_tests:view', translationKey: 'nav.lab_tests' },
           { id: 'radiology', name: 'Radiology & Imaging', href: '/radiology', icon: Scan, group: 'Records & Schedule', permission: 'radiology:view', translationKey: 'nav.radiology' },
+          { id: 'admissions', name: 'Admissions', href: '/admissions', icon: Bed, group: 'Records & Schedule', permission: 'admissions:view', translationKey: 'nav.admissions' },
           { id: 'appointments', name: 'Appointments', href: '/appointments', icon: Calendar, group: 'Records & Schedule', permission: 'appointments:view', translationKey: 'nav.appointments' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 
       case 'lab_technician':
         return [
-          { id: 'lab_dashboard', name: 'Dashboard', href: '/lab-dashboard', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
-          { id: 'lab_tests', name: 'Laboratory Orders', href: '/lab-tests', icon: FlaskConical, group: 'Records & Schedule', permission: 'lab_tests:view', translationKey: 'nav.lab_tests' },
+          { id: 'lab_dashboard', name: 'Dashboard', href: '/lab-dashboard', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'lab_requests', name: 'Test Requests', href: '/lab/requests', icon: FlaskConical, group: 'Daily Workbench', permission: 'lab_tests:view', translationKey: 'nav.lab_requests' },
+          { id: 'lab_processing', name: 'Sample Processing', href: '/lab/processing', icon: ClipboardList, group: 'Daily Workbench', permission: 'lab_tests:view', translationKey: 'nav.lab_processing' },
+          { id: 'lab_entry', name: 'Results Entry', href: '/lab/entry', icon: FileText, group: 'Daily Workbench', permission: 'lab_tests:view', translationKey: 'nav.lab_entry' },
+          { id: 'lab_history', name: 'Results History', href: '/lab/history', icon: History, group: 'Records & Schedule', permission: 'lab_tests:view', translationKey: 'nav.lab_history' },
+          { id: 'lab_reports', name: 'Lab Reports', href: '/lab/reports', icon: BarChart2, group: 'Records & Schedule', permission: 'lab_tests:view', translationKey: 'nav.lab_reports' },
+          { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
+        ];
+
+      case 'radiology_technician':
+        return [
+          { id: 'radtech_dashboard', name: 'Dashboard', href: '/radiology-technician', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'radtech_requests', name: 'Imaging Requests', href: '/radiology/requests', icon: ClipboardList, group: 'Daily Workbench', translationKey: 'nav.radiology_requests' },
+          { id: 'radtech_worklist', name: 'Imaging Worklist', href: '/radiology/worklist', icon: Scan, group: 'Daily Workbench', translationKey: 'nav.radiology_worklist' },
+          { id: 'radtech_scheduling', name: 'Appointments & Scheduling', href: '/radiology/scheduling', icon: Calendar, group: 'Daily Workbench', translationKey: 'nav.radiology_scheduling' },
+          { id: 'radtech_uploads', name: 'Imaging Uploads', href: '/radiology/uploads', icon: Upload, group: 'Records & Schedule', translationKey: 'nav.radiology_uploads' },
+          { id: 'radtech_history', name: 'Imaging History', href: '/radiology/history', icon: History, group: 'Records & Schedule', translationKey: 'nav.radiology_history' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 
       case 'pharmacist':
         return [
-          { id: 'pharmacy_dashboard', name: 'Dashboard', href: '/pharmacy', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'pharmacy_dashboard', name: 'Dashboard', href: '/pharmacy', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'prescriptions', name: 'Prescriptions', href: '/prescriptions', icon: Pill, group: 'Records & Schedule', permission: 'prescriptions:view', translationKey: 'nav.prescriptions' },
           { id: 'medicines', name: 'Pharmaceutical Catalog', href: '/medicines', icon: Pill, group: 'Records & Schedule', permission: 'medicines:view', translationKey: 'nav.medicines' },
           { id: 'inventory', name: 'Stock & Inventory', href: '/inventory', icon: Package, group: 'Records & Schedule', permission: 'inventory:view', translationKey: 'nav.inventory' },
@@ -471,7 +501,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
 
       case 'cashier':
         return [
-          { id: 'cashier_dashboard', name: 'Dashboard', href: '/cashier', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'cashier_dashboard', name: 'Dashboard', href: '/cashier', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'cashier_pos', name: 'Cashier POS & Register', href: '/cashier-workflow', icon: Receipt, group: 'Daily Workbench', translationKey: 'nav.cashier' },
           { id: 'invoices', name: 'Patient Invoices', href: '/invoices', icon: FileText, group: 'Records & Schedule', permission: 'invoices:view', translationKey: 'nav.invoices' },
           { id: 'payments', name: 'Payment Transactions', href: '/payments', icon: CreditCard, group: 'Records & Schedule', permission: 'payments:view', translationKey: 'nav.payments' },
@@ -480,22 +510,16 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
 
       case 'opd_coordinator':
         return [
-          { id: 'opd_dashboard', name: 'OPD Dashboard', href: '/opd-dashboard', icon: LayoutDashboard, group: 'WORKSPACE', permission: 'opd_coordinator:view', translationKey: 'nav.opd_dashboard' },
-          { id: 'opd_smart_queue', name: 'Smart Patient Queue', href: '/opd/smart-queue', icon: Activity, group: 'WORKSPACE', permission: 'opd_coordinator:view', translationKey: 'nav.queue_management' },
-          { id: 'opd_vitals_completed', name: 'Vitals Completed Queue', href: '/opd/vitals-completed', icon: ShieldCheck, group: 'WORKSPACE', permission: 'opd_coordinator:view', translationKey: 'nav.vitals' },
-          { id: 'opd_assignment_queue', name: 'OPD Assignment Queue', href: '/opd/assignment', icon: UserCheck, group: 'WORKSPACE', permission: 'opd_coordinator:assign', translationKey: 'nav.opd_coordinator' },
-          { id: 'opd_doctor_queues', name: 'Active Doctor Queue & Calls', href: '/opd/doctor-queues', icon: Stethoscope, group: 'WORKSPACE', permission: 'opd_coordinator:view', translationKey: 'nav.consultations' },
-          { id: 'opd_departments', name: 'Department Overview', href: '/opd/departments', icon: Building2, group: 'DEPARTMENT OPERATIONS', permission: 'opd_coordinator:view', translationKey: 'nav.departments' },
-          { id: 'opd_doctor_availability', name: 'Doctor Availability', href: '/opd/doctor-availability', icon: Calendar, group: 'DEPARTMENT OPERATIONS', permission: 'opd_coordinator:view', translationKey: 'nav.doctors' },
-          { id: 'opd_staff_roster', name: 'Staff Shifts & Roster', href: '/opd/staff-roster', icon: Clock, group: 'DEPARTMENT OPERATIONS', permission: 'opd_coordinator:view', translationKey: 'nav.shifts' },
-          { id: 'opd_reports', name: 'OPD Reports', href: '/opd/reports', icon: FileText, group: 'REPORTS & AUDIT', permission: 'opd_coordinator:view', translationKey: 'nav.reports' },
-          { id: 'opd_analytics', name: 'Operational Analytics', href: '/opd/analytics', icon: BarChart2, group: 'REPORTS & AUDIT', permission: 'opd_coordinator:view', translationKey: 'nav.reports' },
-          { id: 'opd_assignment_audit', name: 'Assignment Audit', href: '/opd/assignment-audit', icon: Shield, group: 'REPORTS & AUDIT', permission: 'opd_coordinator:view', translationKey: 'nav.audit' },
+          { id: 'opd_dashboard', name: 'Dashboard', href: '/opd-dashboard', icon: Home, group: 'Daily Workbench', permission: 'opd_coordinator:view', translationKey: 'nav.opd_dashboard' },
+          { id: 'opd_smart_queue', name: 'Patient Queue', href: '/opd/smart-queue', icon: Users, group: 'Daily Workbench', permission: 'opd_coordinator:view', translationKey: 'nav.queue_management' },
+          { id: 'opd_assignment_queue', name: 'Patient Transfers', href: '/opd/assignment', icon: ArrowLeftRight, group: 'Daily Workbench', permission: 'opd_coordinator:assign', translationKey: 'nav.opd_coordinator' },
+          { id: 'opd_reports', name: 'Reports', href: '/opd/reports', icon: BarChart2, group: 'Records & Schedule', permission: 'opd_coordinator:view', translationKey: 'nav.reports' },
+          { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 
       case 'hospital_manager':
         return [
-          { id: 'dashboard', name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'dashboard', name: 'Dashboard', href: '/dashboard', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'shifts', name: 'Staff Shifts & Rosters', href: '/shifts', icon: Clock, group: 'Records & Schedule', translationKey: 'nav.shifts' },
           { id: 'departments_admin', name: 'Hospital Departments', href: '/departments-admin', icon: Building2, group: 'Records & Schedule', permission: 'admin:departments', translationKey: 'nav.departments' },
           { id: 'admissions', name: 'Inpatient Admissions', href: '/admissions', icon: Bed, group: 'Records & Schedule', permission: 'admissions:view', translationKey: 'nav.admissions' },
@@ -507,26 +531,19 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
 
       case 'super_admin':
         return [
-          { id: 'dashboard', name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'dashboard', name: 'Dashboard', href: '/dashboard', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           ...allUserMgmtItems,
           { id: 'shifts', name: 'Staff Shifts & Rosters', href: '/shifts', icon: Clock, group: 'Records & Schedule', translationKey: 'nav.shifts' },
           { id: 'departments_admin', name: 'Hospital Departments', href: '/departments-admin', icon: Building2, group: 'Records & Schedule', permission: 'admin:departments', translationKey: 'nav.departments' },
           { id: 'services_admin', name: 'Clinical Services', href: '/services-admin', icon: Package, group: 'Records & Schedule', permission: 'admin:departments', translationKey: 'nav.services' },
           INSTITUTIONAL_AFFAIRS_ITEM,
           { id: 'audit', name: 'Audit Trail & Security', href: '/audit', icon: Shield, group: 'Duty & Account', permission: 'audit:view', translationKey: 'nav.audit' },
-          { id: 'qr_audit', name: 'Patient QR & Safety Audit', href: '/admin/qr-audit', icon: ShieldCheck, group: 'Duty & Account', translationKey: 'nav.qr_audit' },
           { id: 'reports', name: 'Operational Analytics', href: '/reports', icon: BarChart2, group: 'Duty & Account', permission: 'reports:view', translationKey: 'nav.reports' },
           { id: 'finance_reports', name: 'Financial Reports', href: '/finance-reports', icon: BarChart2, group: 'Duty & Account', permission: 'finance_reports:view', translationKey: 'nav.finance_reports' }
         ];
 
-      case 'patient':
       default:
-        return [
-          { id: 'patient_portal', name: 'Dashboard', href: '/patient-portal', icon: LayoutDashboard, group: 'Daily Workbench', translationKey: 'nav.patient_portal' },
-          { id: 'appointments', name: 'Appointments', href: '/appointments', icon: Calendar, group: 'Records & Schedule', permission: 'appointments:view', translationKey: 'nav.appointments' },
-          { id: 'prescriptions', name: 'Prescriptions', href: '/prescriptions', icon: Pill, group: 'Records & Schedule', permission: 'prescriptions:view', translationKey: 'nav.prescriptions' },
-          { id: 'invoices', name: 'Patient Invoices', href: '/invoices', icon: FileText, group: 'Records & Schedule', permission: 'invoices:view', translationKey: 'nav.invoices' }
-        ];
+        return [];
     }
   };
 
@@ -541,6 +558,9 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     if (role === 'lab_technician' && (itemId === 'lab_dashboard' || href === '/lab-dashboard')) {
       return workloadCounts.labPending > 0 ? workloadCounts.labPending : null;
     }
+    if (role === 'radiology_technician' && (itemId === 'radtech_requests' || itemId === 'radtech_dashboard')) {
+      return workloadCounts.radiologyPending > 0 ? workloadCounts.radiologyPending : null;
+    }
     if (role === 'pharmacist' && (itemId === 'pharmacy_dashboard' || href === '/pharmacy')) {
       return workloadCounts.pharmacyPending > 0 ? workloadCounts.pharmacyPending : null;
     }
@@ -550,12 +570,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     return null;
   };
 
-  const canScanPatientQr = !!user && [
-    'super_admin', 'hospital_manager', 'receptionist',
-    'doctor', 'nurse', 'lab_technician', 'pharmacist', 'cashier'
-  ].includes(user.role);
-
-  const navItems = getNavigationByRole(user?.role || 'patient').filter(item => {
+  const navItems = getNavigationByRole(user?.role || '').filter(item => {
     if (!item.permission) return true;
     return can(item.permission);
   });
@@ -878,120 +893,31 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
           {/* Right Action Controls */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
 
-            {/* Current Date Indicator on Nav Bar (>= md) */}
+            {/* Current Date & Time Indicator on Nav Bar (>= md) */}
             <div
-              className="hidden md:flex items-center gap-2 h-9 px-3.5 mr-1 lg:mr-2 rounded-xl bg-secondary/80 border border-border text-xs lg:text-sm font-bold text-foreground shrink-0 select-none"
-              title={currentDate.toDateString()}
+              className="hidden md:flex items-center gap-2.5 pr-3 mr-1 border-r border-border text-slate-800 dark:text-slate-100 shrink-0 select-none"
+              title={currentDate.toLocaleString()}
             >
-              <Calendar className="w-4 h-4 text-primary shrink-0" />
-              <span className="whitespace-nowrap">
-                {new Intl.DateTimeFormat('en-US', {
-                  weekday: 'short',
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                }).format(currentDate)}
-              </span>
+              <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <div className="leading-tight">
+                <span className="block text-xs font-bold whitespace-nowrap">
+                  {new Intl.DateTimeFormat('en-US', {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  }).format(currentDate)}
+                </span>
+                <span className="block text-[10px] font-medium text-muted-foreground whitespace-nowrap">
+                  {new Intl.DateTimeFormat('en-US', {
+                    weekday: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }).format(currentDate)}
+                </span>
+              </div>
             </div>
 
-            {/* Brand & Theme Selection Icon (Circle 1) */}
-            <div className="relative shrink-0" data-theme-panel>
-              <button
-                type="button"
-                onClick={() => setThemeOpen(!themeOpen)}
-                className={`h-9 w-9 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 border ${
-                  themeOpen
-                    ? 'bg-primary/10 border-primary/50 text-primary shadow-xs ring-2 ring-primary/20'
-                    : 'bg-secondary/70 hover:bg-secondary border-border/80 hover:border-primary/40 text-primary'
-                }`}
-                title="Select Light/Dark Mode & Color Theme"
-                aria-label="Select Light/Dark Mode & Color Theme"
-              >
-                <Palette className="w-4 h-4" />
-              </button>
-
-              {themeOpen && (
-                <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] bg-popover text-popover-foreground rounded-2xl shadow-2xl border border-border p-4 z-[90]">
-                  <div className="flex items-center justify-between pb-2.5 border-b border-border mb-3">
-                    <span className="text-xs font-extrabold text-foreground flex items-center gap-1.5">
-                      <Palette className="w-4 h-4 text-primary" /> Theme & Appearance
-                    </span>
-                    <button
-                      type="button"
-                      onClick={resetTheme}
-                      className="text-[11px] font-semibold text-muted-foreground hover:text-primary flex items-center gap-1 cursor-pointer transition-colors"
-                    >
-                      <RefreshCw className="w-3 h-3 text-primary" /> Reset
-                    </button>
-                  </div>
-
-                  {/* Light / Dark Mode Switch */}
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
-                    Display Mode
-                  </span>
-                  <div className="grid grid-cols-2 gap-2 mb-3">
-                    <button
-                      type="button"
-                      onClick={() => setIsDark(false)}
-                      className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                        !isDark
-                          ? 'bg-primary text-primary-foreground border-primary shadow-2xs'
-                          : 'bg-secondary/60 text-foreground border-border hover:border-primary/40'
-                      }`}
-                    >
-                      <Sun className="w-3.5 h-3.5" />
-                      <span>Light</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsDark(true)}
-                      className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                        isDark
-                          ? 'bg-primary text-primary-foreground border-primary shadow-2xs'
-                          : 'bg-secondary/60 text-foreground border-border hover:border-primary/40'
-                      }`}
-                    >
-                      <Moon className="w-3.5 h-3.5" />
-                      <span>Dark</span>
-                    </button>
-                  </div>
-
-                  {/* Color Hue & Saturation Controls */}
-                  <div className="pt-3 border-t border-border space-y-2.5">
-                    <div>
-                      <div className="flex justify-between items-center mb-1">
-                        <span className="text-[11px] text-muted-foreground font-medium">Color</span>
-                        <span className="text-[11px] font-mono font-bold text-primary">{Math.round(hue)}°</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="360"
-                        value={hue}
-                        onChange={(e) => setHue(parseInt(e.target.value, 10))}
-                        className="w-full h-1.5 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between items-center mb-1">
-                        <span className="text-[11px] text-muted-foreground font-medium">Saturation</span>
-                        <span className="text-[11px] font-mono font-bold text-primary">{Math.round(saturation)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        value={saturation}
-                        onChange={(e) => setSaturation(parseInt(e.target.value, 10))}
-                        className="w-full h-1.5 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Notification Bell (Circle 2) */}
+            {/* Notification Bell */}
             <div className="relative shrink-0" data-notif-panel>
               <button
                 type="button"
@@ -1065,68 +991,18 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
               )}
             </div>
 
-            {/* Workstation Settings Cog (Circle 3) */}
-            <div className="relative shrink-0" data-settings-panel>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(prev => !prev)}
-                className={`h-9 w-9 rounded-full border transition flex items-center justify-center cursor-pointer shrink-0 ${
-                  settingsOpen
-                    ? 'bg-primary/10 border-primary/50 text-primary shadow-xs ring-2 ring-primary/20'
-                    : 'bg-secondary/70 hover:bg-secondary border-border/80 hover:border-primary/40 text-primary'
-                }`}
-                title="Workstation Settings"
-                aria-label="Workstation Settings"
-              >
-                <Settings className={`w-4 h-4 transition-transform duration-200 ${settingsOpen ? 'rotate-90' : ''}`} />
-              </button>
-
-              {/* Settings Dropdown Popover */}
-              {settingsOpen && (
-                <div className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] bg-popover text-popover-foreground border border-border rounded-2xl shadow-2xl p-2 z-[110]">
-                  <div className="px-3 py-2 border-b border-border mb-1">
-                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-primary">
-                      Workstation Settings
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => { setSettingsOpen(false); navigate(getDashboardRouteForRole(user?.role)); }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-foreground hover:bg-primary/10 hover:text-primary text-left cursor-pointer transition-colors"
-                  >
-                    <LayoutDashboard className="w-4 h-4 text-primary shrink-0" />
-                    <span>My Dashboard</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => { setSettingsOpen(false); setPrinterModalOpen(true); }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-foreground hover:bg-primary/10 hover:text-primary text-left cursor-pointer transition-colors"
-                  >
-                    <Printer className="w-4 h-4 text-primary shrink-0" />
-                    <span>Thermal Printer Setup</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="hidden sm:block h-6 w-px bg-border mx-1 shrink-0" />
-
-            {/* Account Management — Circular User Avatar + Name & Role + Dropdown */}
+            {/* Account Management — Circular Blue Initials Avatar + Name + Chevron + Clean Dropdown */}
             <div className="relative shrink-0" data-profile-panel>
               <button
                 type="button"
                 onClick={() => {
-                  setThemeOpen(false);
                   setNotifOpen(false);
-                  setSettingsOpen(false);
                   setProfileOpen(prev => !prev);
                 }}
-                className={`group flex items-center gap-2.5 py-1 pl-1 pr-2.5 rounded-full border transition-all cursor-pointer shrink-0 active:scale-[0.98] ${
+                className={`group flex items-center gap-2.5 py-1 pl-1 pr-2 rounded-full transition-all cursor-pointer shrink-0 active:scale-[0.98] ${
                   profileOpen
-                    ? 'bg-primary/10 border-primary/45 shadow-xs ring-2 ring-primary/15'
-                    : 'bg-secondary/50 hover:bg-primary/10 border-border/80 hover:border-primary/40 shadow-2xs'
+                    ? 'bg-blue-50/90 dark:bg-slate-800/80 ring-2 ring-blue-500/20'
+                    : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
                 }`}
                 title="Account Management"
                 aria-label="Account Management"
@@ -1137,72 +1013,83 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
                   hasPhoto={!!user?.profilePhotoUpdatedAt}
                   photoVersion={user?.profilePhotoUpdatedAt}
                   initials={getUserInitials(user)}
-                  className="w-9 h-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center font-extrabold text-xs tracking-tight shrink-0 ring-2 ring-primary/15 group-hover:ring-primary/40 shadow-xs transition-all"
+                  className="w-9 h-9 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs tracking-wide shrink-0 shadow-xs transition-transform group-hover:scale-[1.03]"
                 />
-                <div className="hidden lg:block text-left leading-tight min-w-0">
-                  <span className="block text-xs sm:text-[13px] font-bold text-foreground group-hover:text-primary truncate max-w-[140px] transition-colors">
-                    {getUserDisplayName(user)}
-                  </span>
-                  <span className="block text-[11px] font-medium text-muted-foreground truncate max-w-[140px]">
-                    {formatRoleName(user?.role)}
-                  </span>
-                </div>
-                <ChevronDown className={`hidden sm:block w-3.5 h-3.5 text-muted-foreground group-hover:text-primary transition-all duration-200 ${profileOpen ? 'rotate-180 text-primary' : ''}`} />
+                <span className="hidden lg:block text-sm font-bold text-slate-800 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300 truncate max-w-[160px] transition-colors">
+                  {getUserDisplayName(user)}
+                </span>
+                <ChevronDown className={`hidden sm:block w-4 h-4 text-slate-600 dark:text-slate-300 group-hover:text-blue-600 transition-transform duration-200 ${profileOpen ? 'rotate-180 text-blue-600' : ''}`} />
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] bg-popover text-popover-foreground border border-border rounded-2xl shadow-2xl p-2 z-[110]">
-                  <div className="px-3 py-2.5 rounded-xl bg-secondary/50 border border-border/60 mb-2">
-                    <div className="flex items-center gap-2 mb-1">
-                      <User className="w-3.5 h-3.5 text-primary shrink-0" />
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-primary">
-                        Account Management
-                      </span>
+                <div className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-2xl p-2 z-[110]">
+                  {/* Header Block */}
+                  <div className="flex items-center gap-3.5 px-3 py-3">
+                    <ProfileAvatar
+                      userId={user?.id || 0}
+                      hasPhoto={!!user?.profilePhotoUpdatedAt}
+                      photoVersion={user?.profilePhotoUpdatedAt}
+                      initials={getUserInitials(user)}
+                      className="w-12 h-12 rounded-full bg-blue-600 text-white flex items-center justify-center font-extrabold text-base tracking-wide shrink-0 shadow-xs"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+                        {getUserDisplayName(user)}
+                      </p>
+                      <p className="text-xs font-semibold text-blue-700 dark:text-blue-400 mt-0.5 truncate">
+                        {formatRoleName(user?.role)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {user?.email}
+                      </p>
                     </div>
-                    <p className="text-xs font-bold text-foreground truncate">
-                      {getUserDisplayName(user)}
-                    </p>
-                    <p className="text-[10px] text-muted-foreground truncate">{user?.email}</p>
-                    <span className={`mt-1.5 text-[9px] px-2 py-0.5 rounded-full font-bold uppercase inline-block ${getRoleColor(user?.role || 'patient')}`}>
-                      {formatRoleName(user?.role)}
-                    </span>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="h-px bg-slate-100 dark:bg-slate-800 my-1.5 mx-1" />
+
+                  <div className="space-y-0.5">
                     <Link
                       to="/my-profile"
                       onClick={() => setProfileOpen(false)}
-                      className="group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs text-foreground border border-transparent hover:border-primary/20 hover:bg-primary/10 hover:text-primary active:scale-[0.98] cursor-pointer transition-all"
+                      className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer transition-colors"
                     >
-                      <span className="w-8 h-8 rounded-lg bg-primary/10 text-primary group-hover:bg-primary group-hover:text-primary-foreground flex items-center justify-center shrink-0 transition-colors">
-                        <User className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0 flex-1 text-left">
-                        <span className="block font-bold leading-tight">My Profile</span>
-                        <span className="block text-[10px] text-muted-foreground group-hover:text-primary/80">
-                          View account details
-                        </span>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-muted-foreground/70 group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <User className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>My Profile</span>
+                    </Link>
+
+                    <Link
+                      to="/settings"
+                      onClick={() => setProfileOpen(false)}
+                      className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer transition-colors"
+                    >
+                      <Settings className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>Settings</span>
                     </Link>
 
                     <Link
                       to="/change-password"
                       onClick={() => setProfileOpen(false)}
-                      className="group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs text-foreground border border-transparent hover:border-primary/20 hover:bg-primary/10 hover:text-primary active:scale-[0.98] cursor-pointer transition-all"
+                      className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer transition-colors"
                     >
-                      <span className="w-8 h-8 rounded-lg bg-primary/10 text-primary group-hover:bg-primary group-hover:text-primary-foreground flex items-center justify-center shrink-0 transition-colors">
-                        <KeyRound className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0 flex-1 text-left">
-                        <span className="block font-bold leading-tight">Change Password</span>
-                        <span className="block text-[10px] text-muted-foreground group-hover:text-primary/80">
-                          Update security password
-                        </span>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-muted-foreground/70 group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <Lock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>Change Password</span>
                     </Link>
                   </div>
+
+                  <div className="h-px bg-slate-100 dark:bg-slate-800 my-1.5 mx-1" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      logout();
+                      navigate('/login');
+                    }}
+                    className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-left cursor-pointer transition-colors"
+                  >
+                    <LogOut className="w-4 h-4 text-rose-500 shrink-0" />
+                    <span>Logout</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -1275,21 +1162,6 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
               </div>
             </div>
 
-            {/* Quick Actions in Drawer */}
-            {canScanPatientQr && (
-              <div className="p-3 border-b flex items-center gap-2 shrink-0" style={{ borderColor: 'var(--sidebar-border)' }}>
-                <button
-                  type="button"
-                  onClick={() => { setSidebarOpen(false); setPatientScannerOpen(true); }}
-                  style={{ backgroundColor: 'var(--sidebar-active-bg)', color: 'var(--sidebar-active-fg)' }}
-                  className="flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <Scan className="w-3.5 h-3.5" />
-                  <span>Scan QR</span>
-                </button>
-              </div>
-            )}
-
             {/* Navigation Links */}
             <div className="flex-1 overflow-y-auto py-2">
               {renderNavLinks(true)}
@@ -1324,17 +1196,6 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
                   )}
                 </button>
               </div>
-
-              {/* Thermal Printer Setup Shortcut in Drawer */}
-              <button
-                type="button"
-                onClick={() => { setSidebarOpen(false); setPrinterModalOpen(true); }}
-                style={{ color: 'var(--sidebar-fg-muted)' }}
-                className="w-full py-1.5 px-3 rounded-xl hover:bg-[var(--sidebar-hover-bg)] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Thermal Printer Setup</span>
-              </button>
             </div>
 
             {/* Drawer Footer with Logout */}
@@ -1360,18 +1221,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       </div>
 
       {/* ── Universal Modals ────────────────────────────────────────── */}
-      <WristbandScannerModal
-        isOpen={patientScannerOpen}
-        onClose={() => setPatientScannerOpen(false)}
-      />
-
       <CriticalAlertChimeModal />
-
-      {/* ── THERMAL PRINTER SETTINGS MODAL ────────────────────────── */}
-      <PrinterSettingsModal
-        isOpen={printerModalOpen}
-        onClose={() => setPrinterModalOpen(false)}
-      />
     </>
   );
 };

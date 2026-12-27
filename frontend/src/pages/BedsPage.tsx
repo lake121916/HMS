@@ -14,11 +14,12 @@ interface BedRecord {
   current_patient?: string;
 }
 
-interface BedStats { available: number; occupied: number; maintenance: number; reserved: number; }
+interface BedStats { available: number; occupied: number; cleaning?: number; maintenance: number; reserved: number; }
 
 const statusConfig: Record<string, { bg: string; text: string; border: string }> = {
   available:   { bg: 'bg-emerald-500/10 dark:bg-emerald-500/20', text: 'text-emerald-600 dark:text-emerald-400', border: 'border-emerald-500/30' },
   occupied:    { bg: 'bg-rose-500/10 dark:bg-rose-500/20', text: 'text-rose-600 dark:text-rose-400', border: 'border-rose-500/30' },
+  cleaning:    { bg: 'bg-sky-500/10 dark:bg-sky-500/20', text: 'text-sky-600 dark:text-sky-400', border: 'border-sky-500/30' },
   maintenance: { bg: 'bg-amber-500/10 dark:bg-amber-500/20', text: 'text-amber-600 dark:text-amber-400', border: 'border-amber-500/30' },
   reserved:    { bg: 'bg-blue-500/10 dark:bg-blue-500/20', text: 'text-blue-600 dark:text-blue-400', border: 'border-blue-500/30' },
 };
@@ -425,8 +426,9 @@ const BedsPage: React.FC = () => {
                 >
                   <option value="available">Available</option>
                   <option value="occupied">Occupied</option>
-                  <option value="maintenance">Maintenance</option>
                   <option value="reserved">Reserved</option>
+                  <option value="cleaning">Cleaning</option>
+                  <option value="maintenance">Maintenance</option>
                 </select>
               </div>
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-navy-800">

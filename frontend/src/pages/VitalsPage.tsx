@@ -26,7 +26,6 @@ import {
   CheckCircle2,
   Clock,
   RefreshCw,
-  QrCode,
   Stethoscope,
   Users,
   MoreVertical,
@@ -36,7 +35,6 @@ import { useRoleAccess } from '../hooks/useRoleAccess';
 import { useAuth } from '../contexts/AuthContext';
 import { useVitals, useDeleteVital } from '../hooks/useApi';
 import api from '../services/api';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import offlineVitalsService from '../services/offlineVitalsService';
 import { StatusToast } from '../components/common/PremiumUI';
 import { TablePagination, useClientPagination } from '../components/common/TablePagination';
@@ -261,7 +259,6 @@ const VitalsPage: React.FC = () => {
   const [allEncounters, setAllEncounters] = useState<VitalsQueueEncounter[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
   const [trendRange, setTrendRange] = useState<TrendRange>('24h');
   const [form, setForm] = useState<VitalsFormState>(EMPTY_FORM);
 
@@ -469,27 +466,6 @@ const VitalsPage: React.FC = () => {
     setShowModal(true);
   };
 
-  const handlePatientScanVerified = (result: any) => {
-    setShowScannerModal(false);
-    const patient = result?.patient;
-    if (!patient) return;
-    const match = vitalsQueue.find(
-      (e) =>
-        e.patient_id === patient.id ||
-        (e.first_name?.toLowerCase() === patient.first_name?.toLowerCase() &&
-          e.last_name?.toLowerCase() === patient.last_name?.toLowerCase())
-    );
-    if (match) {
-      void openQueueRecord(match);
-      showToast('success', `Found vitals queue encounter for ${patient.first_name} ${patient.last_name}`);
-    } else {
-      showToast(
-        'error',
-        `No active visit in queue for ${patient.first_name} ${patient.last_name} (${patient.mrn || 'ID #' + patient.id}). Have Reception start a visit first.`
-      );
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -590,15 +566,6 @@ const VitalsPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold shadow-2xs transition inline-flex items-center gap-2 cursor-pointer"
-          >
-            <QrCode className="w-4 h-4 text-primary" />
-            <span>Scan QR</span>
-          </button>
-
           <button
             type="button"
             onClick={fetchQueues}
@@ -1461,15 +1428,6 @@ const VitalsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Patient QR Scanner Modal */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          onPatientVerified={handlePatientScanVerified}
-          continueLabel="Record Patient Vitals"
-        />
-      )}
     </div>
   );
 };

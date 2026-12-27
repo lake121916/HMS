@@ -5,23 +5,23 @@
  * - Review patient history, triage info, vitals
  * - Patient allergy safety checks with cross-reactivity warnings & documented override
  * - Finalized consultation protection with immutable clinical addenda workflow
- * - Order prescriptions, lab tests, radiology, procedures with auto-billing
+ * - Order prescriptions, lab tests, radiology, and inpatient admission requests
  */
 import React, { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { DoctorEmergencyQueue } from '../components/DoctorEmergencyQueue';
-import WristbandScannerModal from '../components/WristbandScannerModal';
+import { AuthenticatedRadiologyImage, openAuthenticatedPdf } from '../components/radiology/AuthenticatedRadiologyImage';
 import { StatusToast } from '../components/common/PremiumUI';
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { getHospitalSocket } from '../services/socket';
 import {
-  Stethoscope, FlaskConical, Scan, Pill, Syringe,
+  Stethoscope, FlaskConical, Scan, Pill,
   RefreshCw, AlertTriangle, ChevronRight, ChevronLeft, ChevronDown,
-  User, Users, Receipt, Lock, PlusCircle, Volume2,
-  AlertOctagon, History, FileText, Sparkles, Printer, QrCode, X,
+  User, Users, Lock, PlusCircle, Volume2,
+  AlertOctagon, History, FileText, Sparkles, Printer, X,
   Search, Heart, Thermometer, Activity, ArrowRight, BadgeCheck,
-  MessageSquare, ClipboardList, Plus
+  MessageSquare, ClipboardList, Plus, ZoomIn, ZoomOut, Contrast, Image as ImageIcon, Bed
 } from 'lucide-react';
 import { useClientPagination } from '../components/common/TablePagination';
 
@@ -62,19 +62,6 @@ interface FullEncounter extends EncounterSummary {
   prescriptions?: any[];
   labTests?: any[];
   radiologyOrders?: any[];
-  procedureOrders?: any[];
-  billing?: { invoice: any; items: any[] };
-}
-
-interface Service {
-  id: number;
-  name: string;
-  category: string;
-  description: string;
-  unit_price: number;
-  department_id: number | null;
-  department_name?: string;
-  is_active: boolean;
 }
 
 interface PatientAllergy {
@@ -95,7 +82,7 @@ interface ConsultationAddendum {
   doctor_name?: string;
 }
 
-type Tab = 'consult' | 'prescriptions' | 'labs' | 'radiology' | 'procedures' | 'billing';
+type Tab = 'consult' | 'prescriptions' | 'labs' | 'radiology' | 'admission';
 
 const priorityColors: Record<string, string> = {
   emergency: 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300',
@@ -147,19 +134,30 @@ const DoctorConsultationPage: React.FC = () => {
   const navigate = useNavigate();
   const urlPatientId = searchParams.get('patient_id');
 
+  // Refs prevent stale-closure socket/queue refreshes from re-opening an encounter and resetting activeTab
+  const activeEncounterIdRef = React.useRef<number | null>(null);
+  const handledUrlPatientRef = React.useRef<string | null>(null);
+
   useEffect(() => {
-    if (urlPatientId && queue.length > 0) {
+    activeEncounterIdRef.current = activeEncounter?.id ?? null;
+  }, [activeEncounter?.id]);
+
+  useEffect(() => {
+    if (urlPatientId && handledUrlPatientRef.current !== urlPatientId && queue.length > 0) {
       const pid = parseInt(urlPatientId, 10);
       const matchingEnc = queue.find(q => q.patient_id === pid);
-      if (matchingEnc && activeEncounter?.id !== matchingEnc.id) {
-        openEncounter(matchingEnc);
+      if (matchingEnc) {
+        handledUrlPatientRef.current = urlPatientId;
+        if (activeEncounterIdRef.current !== matchingEnc.id) {
+          openEncounter(matchingEnc);
+        }
       }
     }
   }, [urlPatientId, queue]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
-  const [services, setServices] = useState<Service[]>([]);
+  const [patientAdmissions, setPatientAdmissions] = useState<any[]>([]);
 
   // Clinical Safety & Allergy State
   const [patientAllergies, setPatientAllergies] = useState<PatientAllergy[]>([]);
@@ -201,8 +199,70 @@ const DoctorConsultationPage: React.FC = () => {
     reason: ''
   });
 
-  // Wristband Scanner Modal State
-  const [showScannerModal, setShowScannerModal] = useState(false);
+  // In-page Radiology Study Viewer Modal State
+  const [viewingRadOrder, setViewingRadOrder] = useState<any | null>(null);
+  const [viewingRadImages, setViewingRadImages] = useState<any[]>([]);
+  const [viewingRadImgIdx, setViewingRadImgIdx] = useState(0);
+  const [loadingRadViewer, setLoadingRadViewer] = useState(false);
+  const [radViewerError, setRadViewerError] = useState<string | null>(null);
+  const [radZoom, setRadZoom] = useState(1);
+  const [radInvert, setRadInvert] = useState(false);
+
+  // Doctor -> Admission Officer Inpatient Admission Request State
+  const [admissionSubmitting, setAdmissionSubmitting] = useState(false);
+  const [admissionReqForm, setAdmissionReqForm] = useState({
+    requested_ward: 'General Medical Ward',
+    requested_bed_type: 'general',
+    priority: 'routine',
+    diagnosis: '',
+    treatment_plan: '',
+    admission_notes: '',
+  });
+
+  const submitAdmissionRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEncounter) return;
+    setAdmissionSubmitting(true);
+    try {
+      await api.post('/admissions', {
+        patient_id: activeEncounter.patient_id,
+        encounter_id: activeEncounter.id,
+        requested_ward: admissionReqForm.requested_ward,
+        requested_bed_type: admissionReqForm.requested_bed_type,
+        priority: admissionReqForm.priority,
+        diagnosis: admissionReqForm.diagnosis || consultForm.diagnosis,
+        treatment_plan: admissionReqForm.treatment_plan || consultForm.treatment_plan,
+        admission_notes: admissionReqForm.admission_notes,
+        request_only: true,
+      });
+      setAdmissionReqForm((prev) => ({ ...prev, admission_notes: '' }));
+      await fetchPatientAdmissions(activeEncounter.patient_id);
+      showToast('success', 'Inpatient admission request sent to Admission Officer.');
+    } catch (err: any) {
+      showToast('error', err.response?.data?.message || 'Failed to submit admission request');
+    } finally {
+      setAdmissionSubmitting(false);
+    }
+  };
+
+  const openRadiologyViewer = async (rad: any) => {
+    setViewingRadOrder(rad);
+    setViewingRadImages([]);
+    setViewingRadImgIdx(0);
+    setRadZoom(1);
+    setRadInvert(false);
+    setRadViewerError(null);
+    setLoadingRadViewer(true);
+    try {
+      const res = await api.get(`/radiology-orders/${rad.id}`);
+      if (res.data?.data?.order) setViewingRadOrder(res.data.data.order);
+      setViewingRadImages(res.data?.data?.images || []);
+    } catch (err: any) {
+      setRadViewerError(err.response?.data?.message || 'Unable to load radiology images for this study.');
+    } finally {
+      setLoadingRadViewer(false);
+    }
+  };
 
   // Multi-diagnosis ICD-10 selector & UI toolbar state
   const [selectedDiagnoses, setSelectedDiagnoses] = useState<{ code: string; name: string }[]>([]);
@@ -229,11 +289,9 @@ const DoctorConsultationPage: React.FC = () => {
   });
   const [labForm, setLabForm] = useState({ test_name: '', test_type: '', priority: 'normal', notes: '' });
   const [radForm, setRadForm] = useState({ study_type: '', body_part: '', clinical_indication: '', priority: 'routine', notes: '' });
-  const [procForm, setProcForm] = useState({ procedure_name: '', description: '', priority: 'routine', notes: '' });
 
   useEffect(() => {
-    fetchQueue();
-    fetchServices();
+    fetchQueue(true);
   }, []);
 
   useEffect(() => {
@@ -254,14 +312,14 @@ const DoctorConsultationPage: React.FC = () => {
       ) {
         return;
       }
-      fetchQueue();
+      fetchQueue(false);
       if (!payload?.doctor_user_id || Number(payload.doctor_user_id) === Number(user.id)) {
         showToast('success', 'New patient assigned to your consultation queue.');
       }
     };
 
     const handleQueueRefresh = () => {
-      fetchQueue();
+      fetchQueue(false);
     };
 
     socket.on('patient:assigned', handleAssigned);
@@ -278,15 +336,20 @@ const DoctorConsultationPage: React.FC = () => {
     setTimeout(() => setToast(null), 4500);
   };
 
-  const fetchQueue = async () => {
+  const fetchQueue = async (autoSelect = false) => {
     setLoading(true);
     try {
       const res = await api.get('/encounters/doctor-queue');
       const encs = res.data.data.encounters || [];
       setQueue(encs);
 
+      if (!autoSelect) {
+        return;
+      }
+
       const targetPatientId = searchParams.get('patient_id');
-      if (targetPatientId) {
+      if (targetPatientId && handledUrlPatientRef.current !== targetPatientId) {
+        handledUrlPatientRef.current = targetPatientId;
         const matched = encs.find((e: EncounterSummary) => String(e.patient_id) === String(targetPatientId));
         if (matched) {
           await openEncounter(matched);
@@ -303,7 +366,7 @@ const DoctorConsultationPage: React.FC = () => {
         }
       }
 
-      if (!activeEncounter && encs.length > 0) {
+      if (!activeEncounterIdRef.current && encs.length > 0) {
         await openEncounter(encs[0]);
       }
     } catch {
@@ -313,13 +376,13 @@ const DoctorConsultationPage: React.FC = () => {
     }
   };
 
-  const fetchServices = async () => {
+  const fetchPatientAdmissions = async (patientId: number) => {
     try {
-      const res = await api.get('/services');
-      const raw = res.data.data.services || res.data.data || [];
-      setServices(raw.filter((s: Service) => s.is_active));
+      const res = await api.get(`/admissions?patient_id=${patientId}`);
+      const list = res.data?.data?.admissions || [];
+      setPatientAdmissions(list.filter((a: any) => Number(a.patient_id) === Number(patientId)));
     } catch {
-      console.error('Failed to load services');
+      setPatientAdmissions([]);
     }
   };
 
@@ -351,6 +414,8 @@ const DoctorConsultationPage: React.FC = () => {
   };
 
   const openEncounter = async (enc: EncounterSummary) => {
+    const isSwitchingEncounter = activeEncounterIdRef.current !== enc.id;
+    activeEncounterIdRef.current = enc.id;
     setLoading(true);
     try {
       if (enc.status === 'waiting_for_doctor') {
@@ -360,7 +425,9 @@ const DoctorConsultationPage: React.FC = () => {
       const full = res.data.data;
       const combined = { ...full.encounter, ...full };
       setActiveEncounter(combined);
-      setActiveTab('consult');
+      if (isSwitchingEncounter) {
+        setActiveTab('consult');
+      }
       const diagStr = full.encounter.diagnosis || '';
       const codeStr = full.encounter.icd_code || '';
       const serverHasData = Boolean(
@@ -376,7 +443,6 @@ const DoctorConsultationPage: React.FC = () => {
 
       const isLocked =
         full.encounter.consultation_status === 'completed' ||
-        full.encounter.status === 'billing_generated' ||
         full.encounter.status === 'completed';
 
       if (!isLocked && !serverHasData) {
@@ -411,11 +477,13 @@ const DoctorConsultationPage: React.FC = () => {
       setShowHeaderActions(false);
       setShowFollowUpField(Boolean(loadedForm.follow_up_instructions));
 
-      // Load patient allergies & consultation history
+      // Load patient allergies, admissions & consultation history
       fetchPatientAllergies(combined.patient_id);
       fetchConsultationAddenda(combined.id);
-      fetchQueue();
+      fetchPatientAdmissions(combined.patient_id);
+      fetchQueue(false);
     } catch (err: any) {
+      activeEncounterIdRef.current = activeEncounter?.id ?? null;
       showToast('error', err.response?.data?.message || 'Failed to open encounter');
     } finally {
       setLoading(false);
@@ -428,6 +496,7 @@ const DoctorConsultationPage: React.FC = () => {
     const full = res.data.data;
     setActiveEncounter(prev => ({ ...prev, ...full.encounter, ...full }));
     fetchConsultationAddenda(activeEncounter.id);
+    fetchPatientAdmissions(activeEncounter.patient_id);
   };
 
   const insertSoapTemplate = () => {
@@ -497,7 +566,7 @@ const DoctorConsultationPage: React.FC = () => {
       } catch {
         // Ignore storage cleanup errors
       }
-      showToast('success', 'Consultation finalized & legally locked. Invoice billed.');
+      showToast('success', 'Consultation finalized & legally locked.');
       await refreshEncounter();
       fetchQueue();
     } catch (err: any) {
@@ -563,20 +632,6 @@ const DoctorConsultationPage: React.FC = () => {
     }
   };
 
-  const handleScanVerified = (data: any) => {
-    const pId = data.patient.id;
-    const matchingEnc = queue.find(q => q.patient_id === pId);
-    if (matchingEnc) {
-      openEncounterById(matchingEnc.id);
-      showToast('success', `Verified & selected ${data.patient.first_name} ${data.patient.last_name} (${data.patient.mrn})`);
-    } else if (data.activeEncounters && data.activeEncounters.length > 0) {
-      openEncounterById(data.activeEncounters[0].id);
-      showToast('success', `Loaded active encounter for ${data.patient.first_name} ${data.patient.last_name}`);
-    } else {
-      showToast('success', `Verified ${data.patient.first_name} ${data.patient.last_name} (${data.patient.mrn}) - Not queued in OPD`);
-    }
-  };
-
   // ── Prescription Ordering with Allergy Safety Check ───────────────
   const addPrescription = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -617,31 +672,16 @@ const DoctorConsultationPage: React.FC = () => {
   const executePrescriptionCreation = async (override?: string) => {
     if (!activeEncounter) return;
     try {
-      const selectedService = services.find(s => s.name === rxForm.medication_name);
-      const price = selectedService ? selectedService.unit_price : 0;
-
       await api.post('/prescriptions', {
         ...rxForm,
         patient_id: activeEncounter.patient_id,
         encounter_id: activeEncounter.id,
         quantity: parseInt(rxForm.quantity) || 1,
-        unit_price: price,
         override_reason: override || null,
         override_acknowledged: Boolean(override)
       });
 
-      // Clinical billing item
-      await api.post('/invoices/clinical', {
-        encounter_id: activeEncounter.id,
-        items: [{
-          service: rxForm.medication_name,
-          quantity: parseInt(rxForm.quantity) || 1,
-          unit_price: price,
-          total: price * (parseInt(rxForm.quantity) || 1)
-        }]
-      });
-
-      showToast('success', `Prescription for ${rxForm.medication_name} ordered & billed!`);
+      showToast('success', `Prescription for ${rxForm.medication_name} ordered!`);
       setRxForm({ medication_name: '', dosage: '', frequency: '', duration: '', instructions: '', quantity: '1' });
       setAllergyConflictModal(null);
       setOverrideReason('');
@@ -709,19 +749,12 @@ const DoctorConsultationPage: React.FC = () => {
     if (!activeEncounter) return;
     setSubmitting(true);
     try {
-      const selectedService = services.find(s => s.name === labForm.test_name);
-      const price = selectedService ? selectedService.unit_price : 0;
       await api.post('/lab-tests', {
         ...labForm,
         patient_id: activeEncounter.patient_id,
         encounter_id: activeEncounter.id,
-        unit_price: price,
       });
-      await api.post('/invoices/clinical', {
-        encounter_id: activeEncounter.id,
-        items: [{ service: labForm.test_name, quantity: 1, unit_price: price, total: price }]
-      });
-      showToast('success', `Lab test "${labForm.test_name}" ordered & billed!`);
+      showToast('success', `Lab test "${labForm.test_name}" ordered!`);
       setLabForm({ test_name: '', test_type: '', priority: 'normal', notes: '' });
       await refreshEncounter();
     } catch (err: any) {
@@ -739,7 +772,7 @@ const DoctorConsultationPage: React.FC = () => {
         patient_id: activeEncounter.patient_id,
         encounter_id: activeEncounter.id,
       });
-      showToast('success', `Radiology "${radForm.study_type}" ordered & billed!`);
+      showToast('success', `Radiology "${radForm.study_type}" ordered!`);
       setRadForm({ study_type: '', body_part: '', clinical_indication: '', priority: 'routine', notes: '' });
       await refreshEncounter();
     } catch (err: any) {
@@ -747,28 +780,9 @@ const DoctorConsultationPage: React.FC = () => {
     } finally { setSubmitting(false); }
   };
 
-  const orderProcedure = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeEncounter) return;
-    setSubmitting(true);
-    try {
-      await api.post('/procedures', {
-        ...procForm,
-        patient_id: activeEncounter.patient_id,
-        encounter_id: activeEncounter.id,
-      });
-      showToast('success', `Procedure "${procForm.procedure_name}" ordered & billed!`);
-      setProcForm({ procedure_name: '', description: '', priority: 'routine', notes: '' });
-      await refreshEncounter();
-    } catch (err: any) {
-      showToast('error', err.response?.data?.message || 'Failed to order procedure');
-    } finally { setSubmitting(false); }
-  };
-
   const calcAge = (dob?: string) => dob ? `${Math.floor((Date.now() - new Date(dob).getTime()) / 3.154e10)} yrs` : 'N/A';
 
   const isFinalized = activeEncounter?.consultation_status === 'completed' ||
-                      activeEncounter?.status === 'billing_generated' ||
                       activeEncounter?.status === 'completed';
 
   // UI-only worklist filter & pagination state
@@ -803,8 +817,7 @@ const DoctorConsultationPage: React.FC = () => {
     { key: 'prescriptions', label: 'Prescriptions', icon: Pill, count: activeEncounter?.prescriptions?.length },
     { key: 'labs', label: 'Lab Tests', icon: FlaskConical, count: activeEncounter?.labTests?.length },
     { key: 'radiology', label: 'Radiology', icon: Scan, count: activeEncounter?.radiologyOrders?.length },
-    { key: 'procedures', label: 'Procedures', icon: Syringe, count: activeEncounter?.procedureOrders?.length },
-    { key: 'billing', label: 'Billing', icon: Receipt, count: activeEncounter?.billing?.items?.length },
+    { key: 'admission', label: 'Admission', icon: Bed, count: patientAdmissions.length },
   ];
 
   return (
@@ -839,15 +852,7 @@ const DoctorConsultationPage: React.FC = () => {
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => setShowScannerModal(true)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-primary hover:bg-blue-50 dark:hover:bg-navy-800 transition cursor-pointer"
-                title="Scan patient wristband or enter MRN"
-              >
-                <QrCode className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={fetchQueue}
+                onClick={() => fetchQueue(false)}
                 disabled={loading}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-navy-800 transition cursor-pointer"
                 title="Refresh queue"
@@ -1108,6 +1113,25 @@ const DoctorConsultationPage: React.FC = () => {
                     >
                       <FileText className="h-3.5 w-3.5 text-primary" />
                       <span>Issue Medical Certificate</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowHeaderActions(false);
+                        setAdmissionReqForm({
+                          requested_ward: 'General Medical Ward',
+                          requested_bed_type: 'general',
+                          priority: (activeEncounter.priority || 'routine').toLowerCase(),
+                          diagnosis: consultForm.diagnosis || '',
+                          treatment_plan: consultForm.treatment_plan || '',
+                          admission_notes: '',
+                        });
+                        setActiveTab('admission');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-navy-800 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Bed className="h-3.5 w-3.5 text-primary" />
+                      <span>Request Admission</span>
                     </button>
                     <button
                       type="button"
@@ -1707,7 +1731,7 @@ const DoctorConsultationPage: React.FC = () => {
                         disabled={submitting}
                         className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl disabled:opacity-50 transition shadow-sm cursor-pointer"
                       >
-                        + Order & Bill Lab Test
+                        + Order Lab Test
                       </button>
                     </div>
                   </form>
@@ -1764,14 +1788,74 @@ const DoctorConsultationPage: React.FC = () => {
                   </h3>
                   <form onSubmit={orderRadiology} className="space-y-3">
                     <div>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Study Type *</label>
-                      <input
-                        required
-                        value={radForm.study_type}
-                        onChange={e => setRadForm(f => ({ ...f, study_type: e.target.value }))}
-                        placeholder="e.g. Chest X-Ray, Abdominal Ultrasound"
-                        className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                      />
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Quick Select Imaging Study</label>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {[
+                          { label: 'Chest X-Ray (PA/Lateral)', body: 'Chest' },
+                          { label: 'Extremity X-Ray', body: 'Limb' },
+                          { label: 'Abdominal Ultrasound', body: 'Abdomen' },
+                          { label: 'Pelvic Ultrasound', body: 'Pelvis' },
+                          { label: 'CT Scan Head', body: 'Head' },
+                          { label: 'MRI Brain', body: 'Brain' },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setRadForm(f => ({ ...f, study_type: preset.label, body_part: preset.body }))}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                              radForm.study_type === preset.label
+                                ? 'bg-primary text-primary-foreground border-primary'
+                                : 'bg-slate-50 dark:bg-navy-950/60 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-navy-800 hover:border-primary/40'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Study Type *</label>
+                        <input
+                          required
+                          value={radForm.study_type}
+                          onChange={e => setRadForm(f => ({ ...f, study_type: e.target.value }))}
+                          placeholder="e.g. Chest X-Ray, Abdominal Ultrasound"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Body Part</label>
+                        <input
+                          value={radForm.body_part}
+                          onChange={e => setRadForm(f => ({ ...f, body_part: e.target.value }))}
+                          placeholder="e.g. Chest, Right Arm"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Clinical Indication</label>
+                        <input
+                          value={radForm.clinical_indication}
+                          onChange={e => setRadForm(f => ({ ...f, clinical_indication: e.target.value }))}
+                          placeholder="Suspected pneumonia, trauma, rule out fracture..."
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Priority</label>
+                        <select
+                          value={radForm.priority}
+                          onChange={e => setRadForm(f => ({ ...f, priority: e.target.value }))}
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                        >
+                          <option value="routine">Routine</option>
+                          <option value="urgent">Urgent</option>
+                          <option value="stat">STAT / Emergency</option>
+                        </select>
+                      </div>
                     </div>
                     <div className="flex justify-end">
                       <button
@@ -1779,88 +1863,230 @@ const DoctorConsultationPage: React.FC = () => {
                         disabled={submitting}
                         className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl disabled:opacity-50 transition shadow-sm cursor-pointer"
                       >
-                        + Order & Bill Radiology
+                        + Order Radiology
                       </button>
                     </div>
                   </form>
                 </div>
+
+                {/* Encounter Radiology Orders & Verified Reports */}
+                {(activeEncounter.radiologyOrders || []).length > 0 && (
+                  <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 divide-y divide-slate-100 dark:divide-slate-700 overflow-hidden shadow-sm">
+                    {(activeEncounter.radiologyOrders || []).map((rad: any) => (
+                      <div key={rad.id} className="p-4 space-y-2">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <div>
+                            <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                              <span>{rad.study_type}</span>
+                              {rad.accession_number && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {rad.accession_number}
+                                </span>
+                              )}
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                                rad.status === 'completed'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : rad.status === 'submitted_for_interpretation' || rad.status === 'under_review'
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {String(rad.status || '').replace(/_/g, ' ')}
+                              </span>
+                              {rad.critical_finding && (
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-600 text-white font-bold">
+                                  CRITICAL
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              {rad.modality || 'Imaging'}{rad.body_part ? ` · ${rad.body_part}` : ''} · {rad.image_count || 0} image(s) stored
+                              {rad.scheduled_at ? ` · Scheduled: ${new Date(rad.scheduled_at).toLocaleString()}` : ''}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openRadiologyViewer(rad)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 rounded-lg border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
+                            >
+                              <Scan className="h-3.5 w-3.5" /> View Images
+                            </button>
+                            {rad.status === 'completed' && (
+                              <button
+                                type="button"
+                                onClick={() => openAuthenticatedPdf(`/api/documents/radiology-report/${rad.id}/pdf`, `RadiologyReport-${rad.id}.pdf`)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/40 hover:bg-cyan-100 rounded-lg border border-cyan-200 dark:border-cyan-800 transition cursor-pointer"
+                              >
+                                <Printer className="h-3.5 w-3.5" /> Print Report
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {rad.status === 'completed' && (rad.findings || rad.impression) && (
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950/60 border border-slate-200 dark:border-navy-800 text-xs space-y-1">
+                            {rad.findings && (
+                              <div><span className="font-bold text-slate-700 dark:text-slate-200">Findings:</span> {rad.findings}</div>
+                            )}
+                            {rad.impression && (
+                              <div className="font-semibold text-primary"><span className="font-bold">Impression:</span> {rad.impression}</div>
+                            )}
+                            {rad.radiologist_name && (
+                              <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
+                                Verified by {rad.radiologist_name}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
-            {/* 5. PROCEDURES TAB */}
-            {activeTab === 'procedures' && (
+            {/* 5. ADMISSION TAB */}
+            {activeTab === 'admission' && (
               <div className="max-w-3xl space-y-5">
                 <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 p-5 shadow-sm">
-                  <h3 className="font-bold text-slate-900 dark:text-white text-sm mb-4 flex items-center gap-2">
-                    <Syringe className="h-4 w-4 text-rose-500" /> Order Minor / Major Procedure
+                  <h3 className="font-bold text-slate-900 dark:text-white text-sm mb-1 flex items-center gap-2">
+                    <Bed className="h-4 w-4 text-primary" /> Request Inpatient Admission
                   </h3>
-                  <form onSubmit={orderProcedure} className="space-y-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+                    Submit an inpatient admission request to the Admission Officer for bed reservation &amp; allocation.
+                  </p>
+
+                  <form onSubmit={submitAdmissionRequest} className="space-y-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Requested Ward *</label>
+                        <input
+                          required
+                          value={admissionReqForm.requested_ward}
+                          onChange={(e) => setAdmissionReqForm({ ...admissionReqForm, requested_ward: e.target.value })}
+                          placeholder="e.g. General Medical Ward"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Bed Type</label>
+                        <select
+                          value={admissionReqForm.requested_bed_type}
+                          onChange={(e) => setAdmissionReqForm({ ...admissionReqForm, requested_bed_type: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        >
+                          <option value="general">General</option>
+                          <option value="icu">ICU</option>
+                          <option value="maternity">Maternity</option>
+                          <option value="pediatric">Pediatric</option>
+                          <option value="vip">VIP Suite</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Priority</label>
+                        <select
+                          value={admissionReqForm.priority}
+                          onChange={(e) => setAdmissionReqForm({ ...admissionReqForm, priority: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        >
+                          <option value="routine">Routine</option>
+                          <option value="urgent">Urgent</option>
+                          <option value="emergency">Emergency</option>
+                        </select>
+                      </div>
+                    </div>
+
                     <div>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Procedure Name *</label>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Admission Diagnosis *</label>
                       <input
                         required
-                        value={procForm.procedure_name}
-                        onChange={e => setProcForm(f => ({ ...f, procedure_name: e.target.value }))}
-                        placeholder="e.g. Wound Suture, Incision and Drainage, IV Cannulation"
-                        className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-rose-400"
+                        value={admissionReqForm.diagnosis || consultForm.diagnosis}
+                        onChange={(e) => setAdmissionReqForm({ ...admissionReqForm, diagnosis: e.target.value })}
+                        placeholder="Primary clinical indication for inpatient admission..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 focus:outline-none focus:ring-2 focus:ring-primary/40"
                       />
                     </div>
-                    <div className="flex justify-end">
+
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Treatment Plan</label>
+                      <input
+                        value={admissionReqForm.treatment_plan || consultForm.treatment_plan}
+                        onChange={(e) => setAdmissionReqForm({ ...admissionReqForm, treatment_plan: e.target.value })}
+                        placeholder="Initial inpatient management plan..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Inpatient Orders &amp; Care Notes</label>
+                      <textarea
+                        rows={3}
+                        value={admissionReqForm.admission_notes}
+                        onChange={(e) => setAdmissionReqForm({ ...admissionReqForm, admission_notes: e.target.value })}
+                        placeholder="Isolation, vitals monitoring frequency, IV fluids, diet..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      />
+                    </div>
+
+                    <div className="flex justify-end pt-1">
                       <button
                         type="submit"
-                        disabled={submitting}
+                        disabled={admissionSubmitting}
                         className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl disabled:opacity-50 transition shadow-sm cursor-pointer"
                       >
-                        + Order & Bill Procedure
+                        {admissionSubmitting ? 'Submitting...' : '+ Send Admission Request'}
                       </button>
                     </div>
                   </form>
                 </div>
-              </div>
-            )}
 
-            {/* 6. BILLING TAB */}
-            {activeTab === 'billing' && (
-              <div className="max-w-3xl">
-                {activeEncounter.billing?.invoice ? (
-                  <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 overflow-hidden shadow-sm">
-                    <div className="p-4 border-b border-slate-200 dark:border-navy-800 flex items-center justify-between">
-                      <div>
-                        <h3 className="font-black text-sm text-slate-900 dark:text-white">
-                          Invoice #{activeEncounter.billing.invoice.id}
-                        </h3>
-                        <div className="text-xs text-slate-500">
-                          Encounter {activeEncounter.encounter_number}
+                {/* Patient Admission Requests & Status */}
+                {patientAdmissions.length > 0 ? (
+                  <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 divide-y divide-slate-100 dark:divide-navy-800 overflow-hidden shadow-sm">
+                    {patientAdmissions.map((adm: any) => (
+                      <div key={adm.id} className="p-4 flex items-start justify-between gap-3 text-xs">
+                        <div className="space-y-1">
+                          <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                            <span>{adm.ward || adm.requested_ward || 'Inpatient Ward'}</span>
+                            {adm.bed_number && (
+                              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-primary">
+                                Bed {adm.bed_number}
+                              </span>
+                            )}
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                              adm.status === 'admitted'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : adm.status === 'bed_assigned'
+                                ? 'bg-blue-100 text-blue-800'
+                                : adm.status === 'discharged'
+                                ? 'bg-slate-100 text-slate-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}>
+                              {String(adm.status || 'requested').replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          {adm.diagnosis && (
+                            <div className="text-slate-600 dark:text-slate-300">
+                              <span className="font-semibold">Diagnosis:</span> {adm.diagnosis}
+                            </div>
+                          )}
+                          {adm.admission_notes && (
+                            <div className="text-[11px] text-slate-500">{adm.admission_notes}</div>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 whitespace-nowrap">
+                          {adm.requested_at || adm.created_at
+                            ? new Date(adm.requested_at || adm.created_at).toLocaleString()
+                            : ''}
                         </div>
                       </div>
-                      <span className="px-3 py-1 rounded-full text-xs font-bold uppercase bg-amber-100 text-amber-800">
-                        {activeEncounter.billing.invoice.status}
-                      </span>
-                    </div>
-
-                    <div className="divide-y divide-slate-100 dark:divide-slate-700 text-xs">
-                      {(activeEncounter.billing.items || []).map((item: any) => (
-                        <div key={item.id} className="px-4 py-3 flex items-center justify-between">
-                          <div>
-                            <div className="font-semibold text-slate-800 dark:text-slate-200">{item.description}</div>
-                            <div className="text-[10px] text-slate-400 capitalize">{item.source_type}</div>
-                          </div>
-                          <div className="font-bold text-slate-900 dark:text-white">
-                            {parseFloat(item.subtotal).toLocaleString()} ETB
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="p-4 border-t border-slate-200 dark:border-navy-800 bg-slate-50 dark:bg-navy-950 flex justify-between font-black text-sm">
-                      <span>Total Amount:</span>
-                      <span>{parseFloat(activeEncounter.billing.invoice.total_amount || 0).toLocaleString()} ETB</span>
-                    </div>
+                    ))}
                   </div>
                 ) : (
-                  <div className="text-center py-12 text-slate-400">
-                    <Receipt className="h-12 w-12 mx-auto mb-2 opacity-30" />
-                    <p className="text-xs">No billing items recorded for this consultation.</p>
+                  <div className="text-center py-8 text-slate-400 bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800">
+                    <Bed className="h-10 w-10 mx-auto mb-2 opacity-30" />
+                    <p className="text-xs">No inpatient admission requests recorded for this patient.</p>
                   </div>
                 )}
               </div>
@@ -2324,12 +2550,202 @@ const DoctorConsultationPage: React.FC = () => {
         </div>
       )}
 
-      {/* ── WRISTBAND / BARCODE SCANNER MODAL ── */}
-      <WristbandScannerModal
-        isOpen={showScannerModal}
-        onClose={() => setShowScannerModal(false)}
-        onPatientVerified={handleScanVerified}
-      />
+      {/* ── IN-PAGE RADIOLOGY STUDY & IMAGE VIEWER MODAL ── */}
+      {viewingRadOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setViewingRadOrder(null)}
+        >
+          <div
+            className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-navy-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <ImageIcon className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                    {viewingRadOrder.study_type}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {viewingRadOrder.accession_number || `RAD-${viewingRadOrder.id}`} · {viewingRadOrder.modality || 'Imaging'}
+                    {viewingRadOrder.body_part ? ` · ${viewingRadOrder.body_part}` : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {activeEncounter?.patient_id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pid = activeEncounter.patient_id;
+                      const oid = viewingRadOrder.id;
+                      setViewingRadOrder(null);
+                      navigate(`/radiology?patient_id=${pid}&order_id=${oid}`);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-navy-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-navy-800 transition cursor-pointer"
+                  >
+                    Open Full Workspace
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setViewingRadOrder(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                  aria-label="Close Radiology Viewer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div className="p-5 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Image Viewport */}
+              <div className="lg:col-span-7 bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex flex-col">
+                <div className="px-3 py-2 flex items-center justify-between text-white border-b border-slate-800">
+                  <span className="text-[11px] font-mono text-slate-300">
+                    {viewingRadImages.length > 0
+                      ? `Image ${viewingRadImgIdx + 1} of ${viewingRadImages.length}`
+                      : 'Imaging Viewport'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-mono text-slate-400 mr-1">{Math.round(radZoom * 100)}%</span>
+                    <button
+                      type="button"
+                      onClick={() => setRadZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
+                      className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                      title="Zoom In"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRadZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+                      className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                      title="Zoom Out"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRadInvert((v) => !v)}
+                      className={`p-1 rounded cursor-pointer ${radInvert ? 'bg-blue-600 text-white' : 'hover:bg-white/15'}`}
+                      title="Invert Contrast"
+                    >
+                      <Contrast className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="h-80 flex items-center justify-center overflow-auto p-3 relative">
+                  {loadingRadViewer ? (
+                    <div className="text-xs text-slate-400">Loading study images...</div>
+                  ) : radViewerError ? (
+                    <div className="text-center space-y-2">
+                      <p className="text-xs text-rose-400">{radViewerError}</p>
+                      <button
+                        type="button"
+                        onClick={() => openRadiologyViewer(viewingRadOrder)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : viewingRadImages.length === 0 ? (
+                    <div className="text-center text-slate-400">
+                      <Scan className="w-10 h-10 mx-auto mb-2 opacity-40" />
+                      <p className="text-xs">No images uploaded for this study yet.</p>
+                    </div>
+                  ) : (
+                    <AuthenticatedRadiologyImage
+                      url={viewingRadImages[viewingRadImgIdx].url}
+                      alt={viewingRadImages[viewingRadImgIdx].file_name}
+                      mimeType={viewingRadImages[viewingRadImgIdx].mime_type}
+                      className="max-h-full max-w-full object-contain transition-transform duration-150"
+                      style={{
+                        transform: `scale(${radZoom})`,
+                        filter: radInvert ? 'invert(1)' : undefined,
+                      }}
+                    />
+                  )}
+
+                  {viewingRadImages.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setViewingRadImgIdx((i) => (i - 1 + viewingRadImages.length) % viewingRadImages.length)}
+                        className="absolute left-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-slate-800/80 hover:bg-slate-700 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewingRadImgIdx((i) => (i + 1) % viewingRadImages.length)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-slate-800/80 hover:bg-slate-700 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Report Details */}
+              <div className="lg:col-span-5 space-y-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                  <div>
+                    <span className="text-[11px] font-bold text-slate-500 uppercase">Findings</span>
+                    <p className="mt-0.5 text-slate-800 dark:text-slate-200 whitespace-pre-line">
+                      {viewingRadOrder.findings || 'Examination in progress — findings pending completion.'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[11px] font-bold text-slate-500 uppercase">Impression</span>
+                    <p className="mt-0.5 font-semibold text-primary">
+                      {viewingRadOrder.impression || 'Pending'}
+                    </p>
+                  </div>
+                  {viewingRadOrder.recommendations && (
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-500 uppercase">Recommendations</span>
+                      <p className="mt-0.5 text-slate-700 dark:text-slate-300">
+                        {viewingRadOrder.recommendations}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {viewingRadOrder.technician_name && (
+                  <div className="text-[11px] text-slate-500">
+                    Performed / Reported by: <strong className="text-slate-700 dark:text-slate-200">{viewingRadOrder.technician_name}</strong>
+                  </div>
+                )}
+
+                {viewingRadOrder.status === 'completed' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openAuthenticatedPdf(
+                        `/api/documents/radiology-report/${viewingRadOrder.id}/pdf`,
+                        `RadiologyReport-${viewingRadOrder.id}.pdf`
+                      )
+                    }
+                    className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" /> Print Official Report PDF
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 };

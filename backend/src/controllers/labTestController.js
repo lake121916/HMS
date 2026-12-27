@@ -1,6 +1,5 @@
 const LabTestModel = require('../models/LabTestModel');
 const pool = require('../config/database');
-const billingService = require('../services/billingService');
 const socketService = require('../services/socketService');
 const { notifyRoles, notifyPatientUser, resolvePatientSummary } = require('../services/notificationService');
 
@@ -40,19 +39,6 @@ exports.orderLabTest = async (req, res) => {
       encounterId: encounter_id
     });
 
-    // Auto-billing
-    const { alreadyExisted, invoice } = await billingService.billLabOrder({
-      labOrderId: labTest.id,
-      patientId: patient_id,
-      encounterId: encounter_id || null,
-      doctorId,
-      testName: test_name,
-      createdBy: req.user.id
-    }).catch(e => {
-      console.error('Lab billing error:', e.message);
-      return { alreadyExisted: false, invoice: null };
-    });
-
     // Update encounter status if applicable
     if (encounter_id) {
       await pool.query(
@@ -62,7 +48,7 @@ exports.orderLabTest = async (req, res) => {
       );
     }
 
-    // Realtime & persistent notifications to Laboratory + Cashier
+    // Realtime & persistent notifications to Laboratory
     try {
       const pat = await resolvePatientSummary(patient_id);
       socketService.emitToRole('lab_technician', 'new-lab-order', {
@@ -82,25 +68,13 @@ exports.orderLabTest = async (req, res) => {
         metadata: { lab_test_id: labTest.id, priority: priority || 'routine' },
         excludeUserId: req.user.id
       });
-
-      if (invoice && !alreadyExisted) {
-        await notifyRoles({
-          roles: ['cashier'],
-          patientId: patient_id,
-          type: 'payment',
-          title: 'New Lab Order Billed',
-          message: `Lab test "${test_name}" for ${pat.name} added to pending invoice.`,
-          metadata: { lab_test_id: labTest.id, invoice_id: invoice.id },
-          excludeUserId: req.user.id
-        });
-      }
     } catch (sockErr) {
       console.warn('Laboratory socket notification warning:', sockErr.message);
     }
 
     res.status(201).json({
       success: true,
-      data: { labTest, invoiceBilled: !alreadyExisted, invoice }
+      data: { labTest }
     });
   } catch (err) {
     console.error('Error ordering lab test:', err);
@@ -166,15 +140,21 @@ exports.updateLabTestStatus = async (req, res) => {
 
 exports.uploadLabResult = async (req, res) => {
   try {
-    const { results, reference_range, is_abnormal, notes } = req.body;
+    const { results, reference_range, is_abnormal, notes, action = 'submit' } = req.body;
+    const isDraft = action === 'draft';
     const result = await LabTestModel.addResult({
       labTestId: req.params.id,
       technicianId: req.user.id,
       results,
       referenceRange: reference_range,
       isAbnormal: is_abnormal,
-      notes
+      notes,
+      action
     });
+
+    if (isDraft) {
+      return res.status(201).json({ success: true, data: { result, isDraft: true } });
+    }
 
     // Notify ordering doctor & clinical team
     try {
@@ -228,7 +208,7 @@ exports.uploadLabResult = async (req, res) => {
         });
 
         if (isAbn) {
-          socketService.emitToRole('doctor', 'critical-alert', {
+          const critPayload = {
             type: 'abnormal_lab_result',
             patientId: info.patient_id,
             patientName: info.patient_name,
@@ -236,9 +216,14 @@ exports.uploadLabResult = async (req, res) => {
             severity: 'critical',
             message: msg,
             timestamp: new Date().toISOString()
-          });
+          };
+          if (info.doctor_user_id) {
+            socketService.emitToUser(info.doctor_user_id, 'critical-alert', critPayload);
+          } else {
+            socketService.emitToRole('doctor', 'critical-alert', critPayload);
+          }
           await notifyRoles({
-            roles: ['nurse', 'opd_coordinator'],
+            roles: ['nurse', 'ward_nurse'],
             patientId: info.patient_id,
             type: 'alert',
             title: 'Abnormal Lab Result Alert',

@@ -98,6 +98,17 @@ const ACTORS = [
     notes: 'Pathology investigations, specimen processing, test results validation'
   },
   {
+    role: 'radiology_technician',
+    primaryEmail: 'radiology@hospital.com',
+    aliases: ['radtech@hospital.com', 'radiologytech@hospital.com'],
+    firstName: 'Bereket',
+    lastName: 'Teshome',
+    phone: '+251 91 100 0011',
+    gender: 'male',
+    address: 'Diagnostic Imaging Wing, Alem Ketema Hospital',
+    notes: 'Radiology imaging scheduling, patient identity verification, X-ray/ultrasound/CT acquisition, image upload & results submission'
+  },
+  {
     role: 'pharmacist',
     primaryEmail: 'pharmacist@hospital.com',
     aliases: ['pharmacy@hospital.com'],

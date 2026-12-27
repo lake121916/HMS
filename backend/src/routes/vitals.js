@@ -5,7 +5,7 @@ const { body, param, query: qv } = require('express-validator');
 const validate = require('../middleware/validation');
 const { authenticate, authorize } = require('../middleware/auth');
 const socketService = require('../services/socketService');
-const { notifyRoles } = require('../services/notificationService');
+const { notifyRoles, notifyUsers } = require('../services/notificationService');
 
 function evaluateVitalAbnormalities(v) {
   const alerts = [];
@@ -170,12 +170,36 @@ async function insertTimestampedVital({ patientId, encounterId = null, user, bod
         message: `ABNORMAL VITALS ALERT: ${pName} - ${alerts.map(a => a.message).join(', ')}`
       };
 
-      socketService.emitToRole('doctor', 'critical-alert', alertPayload);
+      let assignedDoctorUserId = null;
+      if (encounterId) {
+        const assignRes = await pool.query(
+          `SELECT d.user_id FROM encounter_assignments ea JOIN doctors d ON d.id = ea.doctor_id WHERE ea.encounter_id = $1 ORDER BY ea.assigned_at DESC LIMIT 1`,
+          [encounterId]
+        ).catch(() => ({ rows: [] }));
+        assignedDoctorUserId = assignRes.rows?.[0]?.user_id || null;
+      }
+
+      if (assignedDoctorUserId) {
+        socketService.emitToUser(assignedDoctorUserId, 'critical-alert', alertPayload);
+        await notifyUsers({
+          userIds: [assignedDoctorUserId],
+          patientId,
+          type: 'alert',
+          title: 'Critical Vital Signs Alert',
+          message: `${pName}: ${alerts.map(a => a.message).join(', ')}`,
+          metadata: { vital_id: vitalRow.id, severity: primary.severity },
+          excludeUserId: user?.id
+        });
+      } else {
+        socketService.emitToRole('doctor', 'critical-alert', alertPayload);
+      }
+
       socketService.emitToRole('nurse', 'critical-alert', alertPayload);
+      socketService.emitToRole('ward_nurse', 'critical-alert', alertPayload);
       socketService.emitToRole('admin', 'critical-alert', alertPayload);
 
       await notifyRoles({
-        roles: ['doctor', 'opd_coordinator'],
+        roles: assignedDoctorUserId ? ['opd_coordinator', 'ward_nurse'] : ['doctor', 'opd_coordinator', 'ward_nurse'],
         patientId,
         type: 'alert',
         title: 'Critical Vital Signs Alert',

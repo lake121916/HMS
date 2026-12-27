@@ -3,6 +3,7 @@ import {
   clearAuthSession,
   getAuthToken,
   getRefreshToken,
+  setAuthNotice,
   setAuthToken,
 } from '../utils/authStorage';
 
@@ -57,7 +58,6 @@ api.interceptors.response.use(
     const reqUrl = originalRequest?.url || '';
     const isAuthEndpoint =
       reqUrl.includes('/auth/login') ||
-      reqUrl.includes('/auth/register') ||
       reqUrl.includes('/auth/refresh');
 
     // Never hijack auth endpoint 401s (invalid credentials, etc.)
@@ -70,8 +70,14 @@ api.interceptors.response.use(
       const refreshToken = getRefreshToken();
 
       if (!refreshToken || refreshToken === 'demo-refresh-token') {
-        // No valid refresh token — log out cleanly
+        const wasDemo = getAuthToken() === 'demo-token' || refreshToken === 'demo-refresh-token';
+        // No valid refresh token — log out cleanly and preserve a user-visible reason
         clearAuthSession();
+        setAuthNotice(
+          wasDemo
+            ? 'Offline demo session was rejected by the live backend API. Please sign in with a live database account or verify backend database configuration.'
+            : 'Your session has expired. Please sign in again.'
+        );
         if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
           window.location.href = '/login';
         }
@@ -102,6 +108,7 @@ api.interceptors.response.use(
       } catch (refreshError) {
         processQueue(refreshError, null);
         clearAuthSession();
+        setAuthNotice('Your session has expired or could not be renewed. Please sign in again.');
         if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
           window.location.href = '/login';
         }

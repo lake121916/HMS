@@ -3,11 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import {
-  QrCode, CalendarDays, ClipboardList, Users,
+  CalendarDays, ClipboardList, Users,
   Pill, RefreshCw, Stethoscope, ArrowUpRight, LayoutGrid
 } from 'lucide-react';
-import WristbandScannerModal from '../components/WristbandScannerModal';
-import { getRolePatientWorkflowUrl, getRoleWorkflowLabel } from '../utils/roleWorkflowRouting';
 import { getUserDisplayName } from '../utils/format';
 import RoleDashboardCharts from '../components/dashboard/RoleDashboardCharts';
 import {
@@ -47,17 +45,8 @@ const DoctorDashboardPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
   const [data, setData] = useState<DoctorDashboardData | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
   const appointmentsPag = useClientPagination(data?.appointments || [], 5);
   const labTestsPag = useClientPagination(data?.labTests || [], 5);
-
-  const handlePatientScanContinue = (result: any) => {
-    setShowScannerModal(false);
-    const patient = result?.patient;
-    if (patient?.id) {
-      navigate(getRolePatientWorkflowUrl(user?.role || 'doctor', patient.id));
-    }
-  };
 
   const fetchDoctorDashboard = async () => {
     setLoading(true);
@@ -145,14 +134,6 @@ const DoctorDashboardPage: React.FC = () => {
           >
             <Stethoscope className="w-4 h-4" />
             <span>Consultation Desk</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-9 px-3 rounded-xl bg-primary/10 hover:bg-primary/15 text-primary border border-primary/25 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <QrCode className="w-4 h-4" />
-            <span>Scan QR</span>
           </button>
           <button
             type="button"
@@ -362,15 +343,6 @@ const DoctorDashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {/* ── 5. Wristband Scanner Modal ──────────────────────────────── */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          onContinue={handlePatientScanContinue}
-          continueLabel={`Open in ${getRoleWorkflowLabel(user?.role || 'doctor')}`}
-        />
-      )}
     </div>
   );
 };

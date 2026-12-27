@@ -8,7 +8,7 @@ const { authenticate, authorize } = require('../middleware/auth');
 
 const qrRoles = [
   'super_admin', 'admin', 'hospital_manager', 'receptionist',
-  'doctor', 'nurse', 'lab_technician', 'pharmacist', 'cashier'
+  'doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier'
 ];
 const qrScanLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -19,7 +19,7 @@ const qrScanLimiter = rateLimit({
 });
 const patientViewRoles = [
   'super_admin', 'admin', 'hospital_manager', 'receptionist',
-  'doctor', 'nurse', 'lab_technician'
+  'doctor', 'nurse', 'admission_officer', 'ward_nurse', 'lab_technician', 'radiology_technician'
 ];
 
 router.get('/', authenticate, authorize(...patientViewRoles), patientController.getAllPatients);

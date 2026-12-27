@@ -10,6 +10,7 @@ const AUTH_STORAGE_KEYS = {
   USER: 'user',
   LOCKED: 'hms_is_locked',
   LAST_ACTIVITY: 'hms_last_activity',
+  AUTH_NOTICE: 'hms_auth_notice',
 } as const;
 
 const ALL_AUTH_KEYS = Object.values(AUTH_STORAGE_KEYS);
@@ -119,4 +120,15 @@ export const getLastActivity = (): number | null => {
 
 export const setLastActivity = (timestamp: number): void => {
   safeSet(getStorage('sessionStorage'), AUTH_STORAGE_KEYS.LAST_ACTIVITY, String(timestamp));
+};
+
+export const setAuthNotice = (message: string): void => {
+  safeSet(getStorage('sessionStorage'), AUTH_STORAGE_KEYS.AUTH_NOTICE, message);
+};
+
+export const consumeAuthNotice = (): string | null => {
+  const session = getStorage('sessionStorage');
+  const msg = safeGet(session, AUTH_STORAGE_KEYS.AUTH_NOTICE);
+  if (msg) safeRemove(session, AUTH_STORAGE_KEYS.AUTH_NOTICE);
+  return msg;
 };

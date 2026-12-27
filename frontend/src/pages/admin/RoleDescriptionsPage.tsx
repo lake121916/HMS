@@ -261,6 +261,37 @@ const HOSPITAL_ROLES: RoleInfo[] = [
     accessLevel: 'Operational'
   },
   {
+    id: 'radiology_technician',
+    roleKey: 'radiology_technician',
+    titleEn: 'Radiology Technician',
+    hospitalTitle: 'Medical Imaging Technologist',
+    category: 'diagnostic',
+    icon: FlaskConical,
+    colorScheme: {
+      badge: 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 border-sky-200',
+      border: 'border-sky-200 dark:border-sky-800/50',
+      bgGlow: 'from-sky-500/10 to-transparent',
+      accent: 'text-sky-600 dark:text-sky-400',
+      text: 'text-sky-700 dark:text-sky-300'
+    },
+    summaryEn: 'Receives imaging requests, verifies patient identity, schedules & performs X-ray/ultrasound/CT exams, uploads images, and submits results to requesting doctors.',
+    ethiopianScope: 'Operates diagnostic radiography and medical imaging equipment under radiation safety and patient identification protocols.',
+    responsibilities: [
+      'Receive and prioritize radiology requests (Stat, Urgent, Routine) from requesting physicians',
+      'Verify patient identity using QR wristbands and two-identifier safety checks before imaging',
+      'Schedule imaging examinations and assign imaging rooms/modalities when required',
+      'Perform X-ray, Ultrasound, CT, and MRI imaging procedures and record technical parameters',
+      'Upload diagnostic images, record exam details & findings, and release results to requesting doctors'
+    ],
+    keyPermissions: [
+      'Radiology Technician Imaging Workbench',
+      'Patient Identity Verification & QR Wristband Scan',
+      'Examination Scheduling & Technical Parameter Entry',
+      'Diagnostic Image Upload & Result Submission to Doctors'
+    ],
+    accessLevel: 'Operational'
+  },
+  {
     id: 'pharmacist',
     roleKey: 'pharmacist',
     titleEn: 'Pharmacist',
@@ -304,6 +335,7 @@ const PERMISSION_MATRIX_ROWS = [
   { domain: 'Pharmacy: Dispense Medication', allowed: ['super_admin', 'pharmacist'] },
   { domain: 'Lab Tests: Order Diagnostics', allowed: ['super_admin', 'doctor'] },
   { domain: 'Lab Tests: Process & Certify Results', allowed: ['super_admin', 'lab_technician'] },
+  { domain: 'Radiology: Verify ID, Schedule, Image & Submit Results', allowed: ['super_admin', 'radiology_technician'] },
   { domain: 'Inpatient Beds: Allocate & Assign', allowed: ['super_admin', 'hospital_manager', 'nurse'] },
   { domain: 'Inpatient: Authorize Discharge', allowed: ['super_admin', 'hospital_manager', 'doctor'] },
   { domain: 'Cashier POS & Invoice Generation', allowed: ['super_admin', 'cashier'] },

@@ -44,6 +44,17 @@ vi.mock('../services/socket', () => ({
   }),
 }));
 
+const liveNotif = {
+  id: 901,
+  user_id: 55,
+  patient_id: 34,
+  type: 'system',
+  title: 'New Patient Assigned',
+  message: 'Azanaw Nega has been assigned to your consultation queue (OPD-001 · Internal Medicine).',
+  is_read: false,
+  created_at: new Date().toISOString(),
+};
+
 vi.mock('../services/api', () => ({
   default: {
     get: vi.fn((url: string) => {
@@ -86,15 +97,7 @@ describe('GlobalNavigation Doctor live OPD assignment notification', () => {
     await act(async () => {
       socketListeners['notification:new'].forEach((cb) =>
         cb({
-          notification: {
-            id: 901,
-            patient_id: 34,
-            type: 'system',
-            title: 'New Patient Assigned',
-            message: 'Azanaw Nega has been assigned to your consultation queue (OPD-001 · Internal Medicine).',
-            is_read: false,
-            created_at: new Date().toISOString(),
-          },
+          notification: { ...liveNotif },
         })
       );
     });
@@ -107,7 +110,26 @@ describe('GlobalNavigation Doctor live OPD assignment notification', () => {
     expect(screen.getByText('New Patient Assigned')).toBeInTheDocument();
     expect(screen.getByText(/Azanaw Nega has been assigned/i)).toBeInTheDocument();
 
+    // Even if a subsequent /notifications poll returns stale is_read: false during navigation,
+    // clicking the notification marks it read and clears the unread badge immediately.
+    (api.get as any).mockImplementation((url: string) => {
+      if (url === '/notifications') {
+        return Promise.resolve({ data: { success: true, data: { notifications: [{ ...liveNotif, is_read: false }] } } });
+      }
+      return Promise.resolve({ data: { success: true, data: {} } });
+    });
+
     await userEvent.click(screen.getByText('New Patient Assigned'));
-    expect(mockNavigate).toHaveBeenCalledWith('/consultation?patient_id=34');
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith('/notifications/901/read');
+      expect(mockNavigate).toHaveBeenCalledWith('/consultation?patient_id=34');
+    });
+
+    // Simulate socket refresh triggered on consultation start
+    await act(async () => {
+      socketListeners['encounter:status_changed'].forEach((cb) => cb({}));
+    });
+
+    expect(bellButton.querySelector('span')).toBeNull();
   });
 });

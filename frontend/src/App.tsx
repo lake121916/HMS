@@ -2,6 +2,29 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import ErrorBoundary from './components/ErrorBoundary';
+import { reloadOnDynamicImportError } from './utils/chunkRecovery';
+
+// Retry wrapper for Vite lazy-loaded route chunks after HMR/deploy invalidation
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      return await factory();
+    } catch {
+      await new Promise((r) => setTimeout(r, 200));
+      try {
+        return await factory();
+      } catch (retryErr) {
+        if (reloadOnDynamicImportError(retryErr)) {
+          // Keep Suspense fallback mounted while the browser reloads into the authenticated route
+          return new Promise<{ default: T }>(() => {});
+        }
+        throw retryErr;
+      }
+    }
+  });
+}
 
 // Layout & Security components
 import Layout from './components/Layout';
@@ -17,85 +40,83 @@ const PageFallback: React.FC = () => (
 );
 
 // Public pages
-const HomePage = lazy(() => import('./pages/public/HomePage'));
-const AboutPage = lazy(() => import('./pages/public/AboutPage'));
-const ServicesPage = lazy(() => import('./pages/public/ServicesPage'));
-const DepartmentsPage = lazy(() => import('./pages/public/DepartmentsPage'));
-const DoctorsPublicPage = lazy(() => import('./pages/public/DoctorsPublicPage'));
-const ContactPage = lazy(() => import('./pages/public/ContactPage'));
-const SearchResults = lazy(() => import('./pages/public/SearchResults'));
-const GalleryPage = lazy(() => import('./pages/public/GalleryPage'));
-const NewsPage = lazy(() => import('./pages/public/NewsPage'));
+const HomePage = lazyWithRetry(() => import('./pages/public/HomePage'));
+const AboutPage = lazyWithRetry(() => import('./pages/public/AboutPage'));
+const ServicesPage = lazyWithRetry(() => import('./pages/public/ServicesPage'));
+const DepartmentsPage = lazyWithRetry(() => import('./pages/public/DepartmentsPage'));
+const DoctorsPublicPage = lazyWithRetry(() => import('./pages/public/DoctorsPublicPage'));
+const ContactPage = lazyWithRetry(() => import('./pages/public/ContactPage'));
+const SearchResults = lazyWithRetry(() => import('./pages/public/SearchResults'));
+const GalleryPage = lazyWithRetry(() => import('./pages/public/GalleryPage'));
+const NewsPage = lazyWithRetry(() => import('./pages/public/NewsPage'));
 
 // Auth pages
-const LoginPage = lazy(() => import('./pages/LoginPage'));
-const RegisterPage = lazy(() => import('./pages/RegisterPage'));
-const UnauthorizedPage = lazy(() => import('./pages/UnauthorizedPage'));
+const LoginPage = lazyWithRetry(() => import('./pages/LoginPage'));
+const UnauthorizedPage = lazyWithRetry(() => import('./pages/UnauthorizedPage'));
 
 // Protected HMS pages
-const DashboardPage = lazy(() => import('./pages/DashboardPage'));
-const DoctorDashboardPage = lazy(() => import('./pages/DoctorDashboardPage'));
-const PatientsPage = lazy(() => import('./pages/PatientsPage'));
-const DoctorsPage = lazy(() => import('./pages/DoctorsPage'));
-const AppointmentsPage = lazy(() => import('./pages/AppointmentsPage'));
-const VitalsPage = lazy(() => import('./pages/VitalsPage'));
-const PrescriptionsPage = lazy(() => import('./pages/PrescriptionsPage'));
-const LabTestsPage = lazy(() => import('./pages/LabTestsPage'));
-const AdmissionsPage = lazy(() => import('./pages/AdmissionsPage'));
-const InvoicesPage = lazy(() => import('./pages/InvoicesPage'));
-const PaymentsPage = lazy(() => import('./pages/PaymentsPage'));
-const ReceptionPage = lazy(() => import('./pages/ReceptionPage'));
-const MedicinesPage = lazy(() => import('./pages/MedicinesPage'));
-const InventoryPage = lazy(() => import('./pages/InventoryPage'));
-const BedsPage = lazy(() => import('./pages/BedsPage'));
-const ReportsPage = lazy(() => import('./pages/ReportsPage'));
-const AdminPage = lazy(() => import('./pages/AdminPage'));
-const RoleDescriptionsPage = lazy(() => import('./pages/admin/RoleDescriptionsPage'));
-const CashierDashboard = lazy(() => import('./pages/CashierDashboard'));
-const InsurancePage = lazy(() => import('./pages/InsurancePage'));
-const BloodBankPage = lazy(() => import('./pages/BloodBankPage'));
-const AuditPage = lazy(() => import('./pages/AuditPage'));
-const RadiologyPage = lazy(() => import('./pages/RadiologyPage'));
-const FinanceReportsPage = lazy(() => import('./pages/FinanceReportsPage'));
-const PatientPortalPage = lazy(() => import('./pages/PatientPortalPage'));
+const DashboardPage = lazyWithRetry(() => import('./pages/DashboardPage'));
+const DoctorDashboardPage = lazyWithRetry(() => import('./pages/DoctorDashboardPage'));
+const PatientsPage = lazyWithRetry(() => import('./pages/PatientsPage'));
+const DoctorsPage = lazyWithRetry(() => import('./pages/DoctorsPage'));
+const AppointmentsPage = lazyWithRetry(() => import('./pages/AppointmentsPage'));
+const VitalsPage = lazyWithRetry(() => import('./pages/VitalsPage'));
+const PrescriptionsPage = lazyWithRetry(() => import('./pages/PrescriptionsPage'));
+const LabTestsPage = lazyWithRetry(() => import('./pages/LabTestsPage'));
+const AdmissionsPage = lazyWithRetry(() => import('./pages/AdmissionsPage'));
+const InvoicesPage = lazyWithRetry(() => import('./pages/InvoicesPage'));
+const PaymentsPage = lazyWithRetry(() => import('./pages/PaymentsPage'));
+const ReceptionPage = lazyWithRetry(() => import('./pages/ReceptionPage'));
+const MedicinesPage = lazyWithRetry(() => import('./pages/MedicinesPage'));
+const InventoryPage = lazyWithRetry(() => import('./pages/InventoryPage'));
+const BedsPage = lazyWithRetry(() => import('./pages/BedsPage'));
+const ReportsPage = lazyWithRetry(() => import('./pages/ReportsPage'));
+const AdminPage = lazyWithRetry(() => import('./pages/AdminPage'));
+const RoleDescriptionsPage = lazyWithRetry(() => import('./pages/admin/RoleDescriptionsPage'));
+const CashierDashboard = lazyWithRetry(() => import('./pages/CashierDashboard'));
+const InsurancePage = lazyWithRetry(() => import('./pages/InsurancePage'));
+const BloodBankPage = lazyWithRetry(() => import('./pages/BloodBankPage'));
+const AuditPage = lazyWithRetry(() => import('./pages/AuditPage'));
+const RadiologyPage = lazyWithRetry(() => import('./pages/RadiologyPage'));
+const FinanceReportsPage = lazyWithRetry(() => import('./pages/FinanceReportsPage'));
 
 // ── Workflow pages ───────────────────────────────────────────────────────────
-const ReceptionistWorkflow = lazy(() => import('./pages/ReceptionistWorkflow'));
-const TriageDashboard = lazy(() => import('./pages/TriageDashboard'));
-const DoctorConsultationPage = lazy(() => import('./pages/DoctorConsultationPage'));
-const LabTechDashboard = lazy(() => import('./pages/LabTechDashboard'));
-const PharmacyDashboard = lazy(() => import('./pages/PharmacyDashboard'));
-const CashierWorkflow = lazy(() => import('./pages/CashierWorkflow'));
-const ServicesAdminPage = lazy(() => import('./pages/ServicesAdminPage'));
-const DepartmentsAdminPage = lazy(() => import('./pages/DepartmentsAdminPage'));
-const OPDQueueDisplay = lazy(() => import('./pages/OPDQueueDisplay'));
-const DocumentVerificationPage = lazy(() => import('./pages/DocumentVerificationPage'));
-const DoctorShiftManagementPage = lazy(() => import('./pages/DoctorShiftManagementPage'));
-const BirthCertificatesPage = lazy(() => import('./pages/board/BirthCertificatesPage'));
-const DeathCertificatesPage = lazy(() => import('./pages/board/DeathCertificatesPage'));
-const ScholarshipsPage = lazy(() => import('./pages/board/ScholarshipsPage'));
-const SpecializationPage = lazy(() => import('./pages/board/SpecializationPage'));
-const TrainingDevelopmentPage = lazy(() => import('./pages/board/TrainingDevelopmentPage'));
-const BoardMembersPage = lazy(() => import('./pages/board/BoardMembersPage'));
-const BoardMeetingsPage = lazy(() => import('./pages/board/BoardMeetingsPage'));
-const BoardReportsPage = lazy(() => import('./pages/board/BoardReportsPage'));
-const QueueCommandCenter = lazy(() => import('./pages/QueueCommandCenter'));
-const PatientQRScannerPage = lazy(() => import('./pages/PatientQRScannerPage'));
-const PatientQRAuditDashboard = lazy(() => import('./pages/PatientQRAuditDashboard'));
-const MyProfilePage = lazy(() => import('./pages/MyProfilePage'));
-const ChangePasswordPage = lazy(() => import('./pages/ChangePasswordPage'));
-const OPDDashboardPage = lazy(() => import('./pages/opd/OPDDashboardPage'));
-const ReceptionVisitHistoryPage = lazy(() => import('./pages/ReceptionVisitHistoryPage'));
-const OPDSmartQueuePage = lazy(() => import('./pages/opd/OPDSmartQueuePage'));
-const OPDVitalsCompletedPage = lazy(() => import('./pages/opd/OPDVitalsCompletedPage'));
-const OPDAssignmentPage = lazy(() => import('./pages/opd/OPDAssignmentPage'));
-const OPDDoctorQueuesPage = lazy(() => import('./pages/opd/OPDDoctorQueuesPage'));
-const OPDDepartmentOverviewPage = lazy(() => import('./pages/opd/OPDDepartmentOverviewPage'));
-const OPDDoctorAvailabilityPage = lazy(() => import('./pages/opd/OPDDoctorAvailabilityPage'));
-const OPDStaffRosterPage = lazy(() => import('./pages/opd/OPDStaffRosterPage'));
-const OPDReportsPage = lazy(() => import('./pages/opd/OPDReportsPage'));
-const OPDOperationalAnalyticsPage = lazy(() => import('./pages/opd/OPDOperationalAnalyticsPage'));
-const OPDAssignmentAuditPage = lazy(() => import('./pages/opd/OPDAssignmentAuditPage'));
+const ReceptionistWorkflow = lazyWithRetry(() => import('./pages/ReceptionistWorkflow'));
+const TriageDashboard = lazyWithRetry(() => import('./pages/TriageDashboard'));
+const DoctorConsultationPage = lazyWithRetry(() => import('./pages/DoctorConsultationPage'));
+const LabTechDashboard = lazyWithRetry(() => import('./pages/LabTechDashboard'));
+const RadiologyTechDashboard = lazyWithRetry(() => import('./pages/RadiologyTechDashboard'));
+const PharmacyDashboard = lazyWithRetry(() => import('./pages/PharmacyDashboard'));
+const CashierWorkflow = lazyWithRetry(() => import('./pages/CashierWorkflow'));
+const ServicesAdminPage = lazyWithRetry(() => import('./pages/ServicesAdminPage'));
+const DepartmentsAdminPage = lazyWithRetry(() => import('./pages/DepartmentsAdminPage'));
+const OPDQueueDisplay = lazyWithRetry(() => import('./pages/OPDQueueDisplay'));
+const DocumentVerificationPage = lazyWithRetry(() => import('./pages/DocumentVerificationPage'));
+const DoctorShiftManagementPage = lazyWithRetry(() => import('./pages/DoctorShiftManagementPage'));
+const BirthCertificatesPage = lazyWithRetry(() => import('./pages/board/BirthCertificatesPage'));
+const DeathCertificatesPage = lazyWithRetry(() => import('./pages/board/DeathCertificatesPage'));
+const ScholarshipsPage = lazyWithRetry(() => import('./pages/board/ScholarshipsPage'));
+const SpecializationPage = lazyWithRetry(() => import('./pages/board/SpecializationPage'));
+const TrainingDevelopmentPage = lazyWithRetry(() => import('./pages/board/TrainingDevelopmentPage'));
+const BoardMembersPage = lazyWithRetry(() => import('./pages/board/BoardMembersPage'));
+const BoardMeetingsPage = lazyWithRetry(() => import('./pages/board/BoardMeetingsPage'));
+const BoardReportsPage = lazyWithRetry(() => import('./pages/board/BoardReportsPage'));
+const QueueCommandCenter = lazyWithRetry(() => import('./pages/QueueCommandCenter'));
+const MyProfilePage = lazyWithRetry(() => import('./pages/MyProfilePage'));
+const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage'));
+const ChangePasswordPage = lazyWithRetry(() => import('./pages/ChangePasswordPage'));
+const OPDDashboardPage = lazyWithRetry(() => import('./pages/opd/OPDDashboardPage'));
+const ReceptionVisitHistoryPage = lazyWithRetry(() => import('./pages/ReceptionVisitHistoryPage'));
+const OPDSmartQueuePage = lazyWithRetry(() => import('./pages/opd/OPDSmartQueuePage'));
+const OPDVitalsCompletedPage = lazyWithRetry(() => import('./pages/opd/OPDVitalsCompletedPage'));
+const OPDAssignmentPage = lazyWithRetry(() => import('./pages/opd/OPDAssignmentPage'));
+const OPDDoctorQueuesPage = lazyWithRetry(() => import('./pages/opd/OPDDoctorQueuesPage'));
+const OPDDepartmentOverviewPage = lazyWithRetry(() => import('./pages/opd/OPDDepartmentOverviewPage'));
+const OPDDoctorAvailabilityPage = lazyWithRetry(() => import('./pages/opd/OPDDoctorAvailabilityPage'));
+const OPDStaffRosterPage = lazyWithRetry(() => import('./pages/opd/OPDStaffRosterPage'));
+const OPDReportsPage = lazyWithRetry(() => import('./pages/opd/OPDReportsPage'));
+const OPDOperationalAnalyticsPage = lazyWithRetry(() => import('./pages/opd/OPDOperationalAnalyticsPage'));
+const OPDAssignmentAuditPage = lazyWithRetry(() => import('./pages/opd/OPDAssignmentAuditPage'));
 
 // ── Role permission map ──────────────────────────────────────────────────────
 const ALL_PAGES = [
@@ -103,8 +124,8 @@ const ALL_PAGES = [
   'vitals', 'prescriptions', 'lab-tests', 'admissions', 'invoices', 'payments',
   'reception', 'medicines', 'inventory', 'beds', 'reports', 'admin',
   'departments-admin', 'cashier', 'cashier-dashboard', 'insurance', 'blood-bank', 'audit', 'radiology',
-  'finance-reports', 'patient-portal', 'reception-workflow', 'triage', 'nurse',
-  'consultation', 'lab-dashboard', 'pharmacy', 'cashier-workflow',
+  'finance-reports', 'reception-workflow', 'triage', 'nurse',
+  'consultation', 'lab-dashboard', 'radiology-technician', 'pharmacy', 'cashier-workflow',
   'services-admin', 'shifts', 'queue-management', 'qr-scanner', 'qr-audit', 'visit-history',
   'birth-certificates', 'death-certificates', 'scholarships', 'specializations',
   'training', 'board-members', 'board-meetings', 'board-reports',
@@ -115,6 +136,8 @@ const ALL_PAGES = [
 
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   super_admin: ALL_PAGES,
+  admin: ALL_PAGES,
+  finance_officer: ['dashboard', 'invoices', 'payments', 'finance-reports', 'reports', 'cashier'],
   hospital_manager: [
     'dashboard',
     'queue-management',
@@ -156,13 +179,29 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'opd-assignment-audit',
     'queue-management'
   ],
-  receptionist:     ['dashboard', 'patients', 'visit-history', 'appointments', 'admissions', 'reception', 'reception-workflow', 'vitals', 'queue-management', 'qr-scanner'],
-  doctor:           ['dashboard', 'shifts', 'doctor-dashboard', 'patients', 'doctors', 'appointments', 'vitals', 'prescriptions', 'lab-tests', 'admissions', 'radiology', 'consultation', 'medicines', 'queue-management', 'qr-scanner'],
-  nurse:            ['dashboard', 'shifts', 'patients', 'appointments', 'vitals', 'admissions', 'beds', 'triage', 'nurse', 'queue-management', 'qr-scanner'],
-  lab_technician:   ['dashboard', 'shifts', 'lab-tests', 'lab-dashboard', 'patients', 'qr-scanner'],
-  pharmacist:       ['dashboard', 'shifts', 'prescriptions', 'medicines', 'inventory', 'pharmacy', 'queue-management', 'qr-scanner'],
-  cashier:          ['dashboard', 'invoices', 'payments', 'cashier', 'cashier-dashboard', 'finance-reports', 'cashier-workflow', 'qr-scanner'],
-  patient:          ['patient-portal', 'appointments', 'prescriptions', 'invoices'],
+  opd_manager: [
+    'opd-dashboard',
+    'opd-smart-queue',
+    'opd-vitals-completed',
+    'opd-assignment',
+    'opd-doctor-queues',
+    'opd-departments',
+    'opd-doctor-availability',
+    'opd-staff-roster',
+    'opd-reports',
+    'opd-analytics',
+    'opd-assignment-audit',
+    'queue-management'
+  ],
+  receptionist:     ['dashboard', 'patients', 'visit-history', 'appointments', 'admissions', 'reception', 'reception-workflow', 'vitals', 'queue-management'],
+  doctor:           ['dashboard', 'shifts', 'doctor-dashboard', 'patients', 'doctors', 'appointments', 'vitals', 'prescriptions', 'lab-tests', 'admissions', 'radiology', 'consultation', 'medicines', 'queue-management'],
+  nurse:            ['dashboard', 'shifts', 'patients', 'appointments', 'vitals', 'admissions', 'beds', 'triage', 'nurse', 'queue-management'],
+  admission_officer:['dashboard', 'shifts', 'patients', 'admissions', 'beds', 'appointments'],
+  ward_nurse:       ['dashboard', 'shifts', 'patients', 'admissions', 'beds', 'vitals', 'nurse'],
+  lab_technician:   ['dashboard', 'shifts', 'lab-tests', 'lab-dashboard', 'patients'],
+  radiology_technician: ['dashboard', 'shifts', 'radiology', 'radiology-technician', 'patients'],
+  pharmacist:       ['dashboard', 'shifts', 'prescriptions', 'medicines', 'inventory', 'pharmacy', 'queue-management'],
+  cashier:          ['dashboard', 'invoices', 'payments', 'cashier', 'cashier-dashboard', 'finance-reports', 'cashier-workflow'],
 };
 
 const DEFAULT_ROUTE_BY_ROLE: Record<string, string> = ROLE_DASHBOARD_ROUTES;
@@ -184,11 +223,16 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; page?: string }> = (
 
   if (!isAuthenticated) return <Navigate to="/login" replace />;
 
-  // Page-level role check: redirect to role dashboard instead of unauthorized page
+  // Page-level role check: redirect to role dashboard (or unauthorized if role has no route access)
   if (page && user) {
     const allowed = ROLE_PERMISSIONS[user.role] || [];
     if (!allowed.includes(page)) {
-      return <Navigate to={getDashboardRouteForRole(user.role)} replace />;
+      const fallback = getDashboardRouteForRole(user.role);
+      const fallbackPage = fallback.replace(/^\//, '');
+      if (!allowed.length || (page === fallbackPage)) {
+        return <Navigate to="/unauthorized" replace />;
+      }
+      return <Navigate to={fallback} replace />;
     }
   }
 
@@ -228,7 +272,7 @@ function App() {
 
               {/* ── Auth ── */}
               <Route path="/login" element={<LoginPage />} />
-              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/register" element={<Navigate to="/login" replace />} />
               <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
               {/* ── Protected HMS portal (role-guarded with Inactivity Lock) ── */}
@@ -242,9 +286,6 @@ function App() {
                 <Route index element={<DefaultLandingRoute />} />
                 <Route path="dashboard" element={
                   <ProtectedRoute page="dashboard"><DashboardPage /></ProtectedRoute>
-                } />
-                <Route path="patient-portal" element={
-                  <ProtectedRoute page="patient-portal"><PatientPortalPage /></ProtectedRoute>
                 } />
                 <Route path="doctor" element={
                   <ProtectedRoute page="doctor-dashboard"><DoctorDashboardPage /></ProtectedRoute>
@@ -399,7 +440,40 @@ function App() {
               <ProtectedRoute page="consultation"><DoctorConsultationPage /></ProtectedRoute>
             } />
             <Route path="lab-dashboard" element={
-              <ProtectedRoute page="lab-dashboard"><LabTechDashboard /></ProtectedRoute>
+              <ProtectedRoute page="lab-dashboard"><LabTechDashboard section="dashboard" /></ProtectedRoute>
+            } />
+            <Route path="lab/requests" element={
+              <ProtectedRoute page="lab-dashboard"><LabTechDashboard section="requests" /></ProtectedRoute>
+            } />
+            <Route path="lab/processing" element={
+              <ProtectedRoute page="lab-dashboard"><LabTechDashboard section="processing" /></ProtectedRoute>
+            } />
+            <Route path="lab/entry" element={
+              <ProtectedRoute page="lab-dashboard"><LabTechDashboard section="entry" /></ProtectedRoute>
+            } />
+            <Route path="lab/history" element={
+              <ProtectedRoute page="lab-dashboard"><LabTechDashboard section="history" /></ProtectedRoute>
+            } />
+            <Route path="lab/reports" element={
+              <ProtectedRoute page="lab-dashboard"><LabTechDashboard section="reports" /></ProtectedRoute>
+            } />
+            <Route path="radiology-technician" element={
+              <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="dashboard" /></ProtectedRoute>
+            } />
+            <Route path="radiology/requests" element={
+              <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="requests" /></ProtectedRoute>
+            } />
+            <Route path="radiology/worklist" element={
+              <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="worklist" /></ProtectedRoute>
+            } />
+            <Route path="radiology/scheduling" element={
+              <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="scheduling" /></ProtectedRoute>
+            } />
+            <Route path="radiology/uploads" element={
+              <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="uploads" /></ProtectedRoute>
+            } />
+            <Route path="radiology/history" element={
+              <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="history" /></ProtectedRoute>
             } />
             <Route path="pharmacy" element={
               <ProtectedRoute page="pharmacy"><PharmacyDashboard /></ProtectedRoute>
@@ -412,15 +486,6 @@ function App() {
             } />
             <Route path="services-admin" element={
               <ProtectedRoute page="services-admin"><ServicesAdminPage /></ProtectedRoute>
-            } />
-            <Route path="qr-scanner" element={
-              <ProtectedRoute page="qr-scanner"><PatientQRScannerPage /></ProtectedRoute>
-            } />
-            <Route path="admin/qr-audit" element={
-              <ProtectedRoute page="qr-audit"><PatientQRAuditDashboard /></ProtectedRoute>
-            } />
-            <Route path="qr-audit" element={
-              <ProtectedRoute page="qr-audit"><PatientQRAuditDashboard /></ProtectedRoute>
             } />
 
                 {/* ── Board & Administrative Services Routes ────────── */}
@@ -450,6 +515,9 @@ function App() {
                 } />
                 <Route path="my-profile" element={
                   <ProtectedRoute><MyProfilePage /></ProtectedRoute>
+                } />
+                <Route path="settings" element={
+                  <ProtectedRoute><SettingsPage /></ProtectedRoute>
                 } />
                 <Route path="change-password" element={
                   <ProtectedRoute><ChangePasswordPage /></ProtectedRoute>

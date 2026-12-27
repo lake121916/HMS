@@ -76,7 +76,7 @@ interface AuditLog {
   timestamp: string;
 }
 
-const STAFF_ROLES = ['super_admin', 'hospital_manager', 'doctor', 'nurse', 'receptionist', 'lab_technician', 'pharmacist', 'cashier'];
+const STAFF_ROLES = ['super_admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse', 'admission_officer', 'ward_nurse', 'receptionist', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier'];
 const formatRoleLabel = (r: string) => {
   if (r === 'hospital_manager') return 'Medical Director';
   if (r === 'super_admin') return 'Super Admin';
@@ -85,12 +85,16 @@ const formatRoleLabel = (r: string) => {
 
 const ROLE_COLORS: Record<string, string> = {
   super_admin: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 border-blue-200',
+  opd_coordinator: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300 border-indigo-200',
   doctor: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300 border-green-200',
   nurse: 'bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-300 border-teal-200',
+  admission_officer: 'bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-300 border-violet-200',
+  ward_nurse: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300 border-emerald-200',
   receptionist: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300 border-orange-200',
   pharmacist: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300 border-indigo-200',
   cashier: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300 border-yellow-200',
   lab_technician: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/30 dark:text-cyan-300 border-cyan-200',
+  radiology_technician: 'bg-sky-100 text-sky-800 dark:bg-sky-900/30 dark:text-sky-300 border-sky-200',
   hospital_manager: 'bg-rose-100 text-rose-800 dark:bg-rose-900/30 dark:text-rose-300 border-rose-200',
 };
 
@@ -1003,7 +1007,7 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               </div>
 
               {/* Section 4: Clinical Credentials (only shown for clinical roles) */}
-              {['doctor', 'nurse', 'lab_technician', 'pharmacist'].includes(fullUserForm.role) && (
+              {['doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist'].includes(fullUserForm.role) && (
               <div className="space-y-3 pt-4 border-t border-gray-100 dark:border-gray-700/60">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 text-xs flex items-center justify-center font-bold">4</span>

@@ -1,196 +1,390 @@
-import React, { useState, useEffect } from 'react';
+/**
+ * Radiology Dashboard
+ * Split-screen Radiology & Diagnostic Imaging workspace matching the hospital clinical UI:
+ *   - 4 KPI cards (Pending Reports, Today's Studies, In Progress, Completed Today)
+ *   - Left: Radiology Worklist table with pill filters (All, Pending, In Progress, Completed)
+ *   - Right: Interactive Imaging Viewer (zoom, contrast, invert, fullscreen, carousel) + Radiology Report panel
+ *   - Supports ordering imaging studies (Doctor / Super Admin) and reviewing/submitting reports (Radiology Tech)
+ */
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useRoleAccess } from '../hooks/useRoleAccess';
-import {
-  FlaskConical, Plus, Search, Trash2, X, Upload,
-  AlertCircle, Activity, Play, Eye, EyeOff, Sliders
-} from 'lucide-react';
-import { DashboardHeader, StatisticCard } from '../components/common/PremiumUI';
+import { getHospitalSocket } from '../services/socket';
+import { StatusToast } from '../components/common/PremiumUI';
 import { TablePagination, useClientPagination } from '../components/common/TablePagination';
+import { AuthenticatedRadiologyImage, openAuthenticatedPdf } from '../components/radiology/AuthenticatedRadiologyImage';
+import {
+  Scan,
+  Plus,
+  Search,
+  Trash2,
+  X,
+  CheckCircle2,
+  RefreshCw,
+  FileText,
+  ZoomIn,
+  ZoomOut,
+  Contrast,
+  Sparkles,
+  ShieldCheck,
+  Image as ImageIcon,
+  Download,
+  Calendar,
+  ChevronRight,
+  ChevronLeft,
+  Maximize2,
+  ListChecks,
+  Check,
+} from 'lucide-react';
 
-interface LabTest {
+interface RadiologyOrder {
   id: number;
+  accession_number?: string;
+  encounter_id?: number;
   patient_id: number;
   patient_name: string;
-  doctor_name: string;
-  test_name: string;
-  test_type: string;
-  status: string;
+  patient_mrn?: string;
+  patient_dob?: string;
+  patient_gender?: string;
+  doctor_id: number;
+  doctor_name?: string;
+  doctor_specialization?: string;
+  study_type: string;
+  modality?: string;
+  body_part?: string;
+  clinical_indication?: string;
   priority: string;
-  requested_date: string;
-  notes: string;
-  results?: string;
+  status: string;
+  scheduled_at?: string;
+  imaging_room?: string;
+  patient_verified?: boolean;
+  verification_method?: string;
+  technician_name?: string;
+  radiologist_name?: string;
+  technical_details?: Record<string, any>;
+  findings?: string;
+  impression?: string;
+  recommendations?: string;
+  report_status?: string;
   is_abnormal?: boolean;
-  result_date?: string;
+  critical_finding?: boolean;
+  image_count?: number;
+  notes?: string;
+  created_at: string;
+  verified_at?: string;
 }
 
-const inp = 'w-full px-4 py-2.5 border border-gray-300 dark:border-gray-600 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white';
-const lbl = 'block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1';
+interface RadiologyImageMeta {
+  id: number;
+  radiology_order_id: number;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  modality?: string;
+  body_part?: string;
+  view_position?: string;
+  notes?: string;
+  ai_analysis?: any;
+  url: string;
+  created_at: string;
+}
 
-const STATUS_COLORS: Record<string, string> = {
-  pending: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400',
-  in_progress: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-  completed: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-  cancelled: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400',
+const PRIORITY_STYLES: Record<string, string> = {
+  stat: 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300',
+  urgent: 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300',
+  high: 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300',
+  routine: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-300',
+  normal: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-300',
+  low: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300',
 };
 
-const PRIORITY_COLORS: Record<string, string> = {
-  low: 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-400',
-  normal: 'bg-blue-50 text-blue-600 dark:bg-blue-900/10 dark:text-blue-400',
-  high: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-  urgent: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
+const STATUS_STYLES: Record<string, string> = {
+  ordered: 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300',
+  identity_verified: 'bg-teal-50 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300',
+  scheduled: 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300',
+  in_progress: 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300',
+  images_uploaded: 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300',
+  submitted_for_interpretation: 'bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300',
+  under_review: 'bg-violet-50 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300',
+  completed: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300',
+  cancelled: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
 };
+
+const STATUS_LABELS: Record<string, string> = {
+  ordered: 'Pending',
+  identity_verified: 'Verified',
+  scheduled: 'Scheduled',
+  in_progress: 'In Progress',
+  images_uploaded: 'In Progress',
+  submitted_for_interpretation: 'Submitted',
+  under_review: 'In Progress',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
+
+const IMPRESSION_PRESETS = [
+  'Normal Study',
+  'No acute cardiopulmonary abnormality',
+  'Mild degenerative changes',
+  'Fracture / Dislocation detected',
+  'Consolidation / Infectious process suspected',
+  'Follow-up imaging recommended',
+];
+
+function formatPriorityLabel(p?: string) {
+  const val = (p || 'routine').toLowerCase();
+  if (val === 'stat') return 'STAT';
+  if (val === 'urgent' || val === 'high') return 'High';
+  if (val === 'low') return 'Low';
+  return 'Normal';
+}
 
 const RadiologyPage: React.FC = () => {
-  const { can } = useRoleAccess();
   const { user } = useAuth();
-  const [tests, setTests] = useState<LabTest[]>([]);
+  const { can } = useRoleAccess();
+  const [searchParams] = useSearchParams();
+
+  const canEditReport = ['radiology_technician', 'super_admin', 'admin'].includes(user?.role || '');
+  const [orders, setOrders] = useState<RadiologyOrder[]>([]);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+
+  const [activeTab, setActiveTab] = useState<string>('all');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
 
-  // Modals state
+  // Order Modal (Doctor / Admin)
   const [showOrderModal, setShowOrderModal] = useState(false);
-  const [showAnalysisModal, setShowAnalysisModal] = useState(false);
-  const [showViewModal, setShowViewModal] = useState(false);
-  const [selectedTest, setSelectedTest] = useState<LabTest | null>(null);
-
-  // Forms state
   const [orderForm, setOrderForm] = useState({
     patient_id: '',
-    test_name: 'Chest X-Ray',
-    test_type: 'radiology',
-    priority: 'normal',
-    notes: ''
+    study_type: 'Chest X-Ray (PA/Lateral)',
+    modality: 'X-Ray',
+    body_part: 'Chest',
+    clinical_indication: '',
+    priority: 'routine',
+    notes: '',
   });
 
-  const [analysisForm, setAnalysisForm] = useState({
-    analysis_type: 'pneumonia_detection',
-    image_type: 'xray'
+  // Right-side Split-Screen Viewer & Report State
+  const [selectedOrder, setSelectedOrder] = useState<RadiologyOrder | null>(null);
+  const [selectedImages, setSelectedImages] = useState<RadiologyImageMeta[]>([]);
+  const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  // Image Viewer Controls
+  const [zoom, setZoom] = useState(1);
+  const [invertColors, setInvertColors] = useState(false);
+  const [runningAi, setRunningAi] = useState(false);
+
+  // Report Form
+  const [reportForm, setReportForm] = useState({
+    findings: '',
+    impression: 'Normal Study',
+    recommendations: '',
+    is_abnormal: false,
+    critical_finding: false,
   });
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [filePreview, setFilePreview] = useState<string | null>(null);
-  const [analyzing, setAnalyzing] = useState(false);
-  
-  // AI analysis results state
-  const [analysisResult, setAnalysisResult] = useState<{
-    prediction: string;
-    confidence: number;
-    findings: string[];
-    recommendations: string[];
-    heatmap_data: string | null;
-    serviceUsed: string;
-  } | null>(null);
+  const showNotice = (type: 'success' | 'error', msg: string) => {
+    setToast({ type, msg });
+    setTimeout(() => setToast(null), 4500);
+  };
 
-  const [heatmapOpacity, setHeatmapOpacity] = useState<number>(50); // 0-100
-  const [showHeatmap, setShowHeatmap] = useState(true);
+  const rawPatientId = searchParams.get('patient_id');
+  const urlPatientId = rawPatientId && /^\d+$/.test(rawPatientId) ? rawPatientId : null;
+  const rawOrderId = searchParams.get('order_id');
+  const urlOrderId = rawOrderId && /^\d+$/.test(rawOrderId) ? Number(rawOrderId) : null;
 
-  useEffect(() => {
-    fetchRadiologyTests();
-  }, [statusFilter]);
+  const selectOrderForViewer = async (order: RadiologyOrder) => {
+    setSelectedOrder(order);
+    setSelectedImages([]);
+    setActiveImageIdx(0);
+    setZoom(1);
+    setInvertColors(false);
+    setReportForm({
+      findings: order.findings || '',
+      impression: order.impression || 'Normal Study',
+      recommendations: order.recommendations || '',
+      is_abnormal: Boolean(order.is_abnormal),
+      critical_finding: Boolean(order.critical_finding),
+    });
 
-  const fetchRadiologyTests = async () => {
+    setLoadingDetail(true);
     try {
-      const p = statusFilter ? `?status=${statusFilter}` : '';
-      const r = await api.get(`/lab-tests${p}`);
-      // Filter out only radiology/imaging type tests
-      const allTests: LabTest[] = r.data.data.labTests || [];
-      const radiologyTests = allTests.filter(t => 
-        t.test_type === 'radiology' ||
-        ['xray', 'mri', 'ct', 'ultrasound', 'radiology'].includes(t.test_type?.toLowerCase()) ||
-        t.test_name.toLowerCase().includes('x-ray') ||
-        t.test_name.toLowerCase().includes('mri') ||
-        t.test_name.toLowerCase().includes('ct') ||
-        t.test_name.toLowerCase().includes('scan')
-      );
-      setTests(radiologyTests);
-    } catch (e) {
-      console.error(e);
+      const res = await api.get(`/radiology-orders/${order.id}`);
+      const detailOrder = res.data?.data?.order || order;
+      setSelectedOrder(detailOrder);
+      setSelectedImages(res.data?.data?.images || []);
+      setReportForm({
+        findings: detailOrder.findings || '',
+        impression: detailOrder.impression || 'Normal Study',
+        recommendations: detailOrder.recommendations || '',
+        is_abnormal: Boolean(detailOrder.is_abnormal),
+        critical_finding: Boolean(detailOrder.critical_finding),
+      });
+    } catch {
+      // keep summary order if detail endpoint fails
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const fetchOrders = async (preserveSelected = true) => {
+    setLoading(true);
+    try {
+      const qs = urlPatientId ? `?patient_id=${urlPatientId}` : '';
+      const res = await api.get(`/radiology-orders${qs}`);
+      const list: RadiologyOrder[] = res.data?.data?.orders || [];
+      setOrders(list);
+      if (list.length > 0) {
+        const requestedOrder = urlOrderId ? list.find((o) => o.id === urlOrderId) : null;
+        const current = requestedOrder
+          ? requestedOrder
+          : preserveSelected && selectedOrder
+          ? list.find((o) => o.id === selectedOrder.id) || list[0]
+          : list[0];
+        await selectOrderForViewer(current);
+      } else {
+        setSelectedOrder(null);
+        setSelectedImages([]);
+      }
+    } catch (err: any) {
+      showNotice('error', err.response?.data?.message || 'Failed to load radiology studies');
     } finally {
       setLoading(false);
     }
   };
 
+  useEffect(() => {
+    fetchOrders(false);
+  }, [urlPatientId, urlOrderId]);
+
+  useEffect(() => {
+    if (!user) return;
+    let socket: ReturnType<typeof getHospitalSocket> | null = null;
+    try {
+      socket = getHospitalSocket(user);
+    } catch {
+      return;
+    }
+    if (!socket || typeof socket.on !== 'function') return;
+
+    const refresh = () => fetchOrders(true);
+    socket.on('radiology-submitted', refresh);
+    socket.on('radiology-report-ready', refresh);
+    socket.on('new-radiology-order', refresh);
+    return () => {
+      socket?.off('radiology-submitted', refresh);
+      socket?.off('radiology-report-ready', refresh);
+      socket?.off('new-radiology-order', refresh);
+    };
+  }, [user]);
+
   const handleOrderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitting(true);
     try {
-      await api.post('/lab-tests', {
+      await api.post('/radiology-orders', {
         ...orderForm,
-        patient_id: parseInt(orderForm.patient_id, 10)
+        patient_id: parseInt(orderForm.patient_id, 10),
       });
       setShowOrderModal(false);
-      fetchRadiologyTests();
-    } catch (e: any) {
-      alert(e.response?.data?.message || 'Failed to submit radiology order.');
-    }
-  };
-
-  const handleStatusUpdate = async (id: number, status: string) => {
-    try {
-      await api.put(`/lab-tests/${id}`, { status });
-      fetchRadiologyTests();
-    } catch (e: any) {
-      alert(e.response?.data?.message || 'Failed to update status.');
-    }
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setSelectedFile(file);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setFilePreview(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleRunAIAnalysis = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedTest) return;
-    setAnalyzing(true);
-    setAnalysisResult(null);
-
-    try {
-      const formData = new FormData();
-      if (selectedFile) {
-        formData.append('file', selectedFile);
-      }
-      formData.append('image_type', analysisForm.image_type);
-      formData.append('analysis_type', analysisForm.analysis_type);
-
-      const res = await api.post(`/lab-tests/${selectedTest.id}/analyze`, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-      });
-
-      if (res.data.success) {
-        setAnalysisResult(res.data.data);
-      }
-    } catch (e: any) {
-      alert(e.response?.data?.message || 'AI CNN Service communication failed.');
+      showNotice('success', 'Radiology imaging request created and sent to Radiology Technician.');
+      await fetchOrders(false);
+    } catch (err: any) {
+      showNotice('error', err.response?.data?.message || 'Failed to create radiology order');
     } finally {
-      setAnalyzing(false);
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveReport = async (action: 'draft' | 'verify') => {
+    if (!selectedOrder) return;
+    if (action === 'verify' && (!reportForm.findings.trim() || !reportForm.impression.trim())) {
+      showNotice('error', 'Please enter both Findings and Impression before submitting.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.put(`/radiology-orders/${selectedOrder.id}/report`, {
+        ...reportForm,
+        action,
+      });
+      const updated = res.data?.data?.order;
+      if (updated) setSelectedOrder((prev) => (prev ? { ...prev, ...updated } : updated));
+      showNotice(
+        'success',
+        action === 'verify'
+          ? 'Radiology report submitted and released to the requesting doctor!'
+          : 'Radiology report draft saved.'
+      );
+      await fetchOrders(true);
+    } catch (err: any) {
+      showNotice('error', err.response?.data?.message || 'Failed to save radiology report');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRunAiOnImage = async () => {
+    const img = selectedImages[activeImageIdx];
+    if (!selectedOrder || !img) return;
+    setRunningAi(true);
+    try {
+      const res = await api.post(`/radiology-orders/${selectedOrder.id}/images/${img.id}/analyze`, {
+        image_type: (img.modality || selectedOrder.modality || 'xray').toLowerCase(),
+      });
+      const ai = res.data?.data;
+      setSelectedImages((prev) =>
+        prev.map((item, idx) => (idx === activeImageIdx ? { ...item, ai_analysis: ai } : item))
+      );
+      showNotice('success', `AI assist completed: ${ai?.prediction || 'Analysis ready'}`);
+    } catch (err: any) {
+      showNotice('error', err.response?.data?.message || 'AI microservice unavailable.');
+    } finally {
+      setRunningAi(false);
     }
   };
 
   const handleDelete = async (id: number) => {
     if (!window.confirm('Are you sure you want to delete this radiology order?')) return;
     try {
-      await api.delete(`/lab-tests/${id}`);
-      fetchRadiologyTests();
-    } catch (e: any) {
-      alert(e.response?.data?.message || 'Failed to delete order.');
+      await api.delete(`/radiology-orders/${id}`);
+      showNotice('success', 'Radiology order deleted');
+      fetchOrders(false);
+    } catch (err: any) {
+      showNotice('error', err.response?.data?.message || 'Failed to delete order');
     }
   };
 
-  const filteredTests = tests.filter(t =>
-    t.patient_name?.toLowerCase().includes(search.toLowerCase()) ||
-    t.test_name?.toLowerCase().includes(search.toLowerCase()) ||
-    t.doctor_name?.toLowerCase().includes(search.toLowerCase())
-  );
+  // KPIs
+  const todayStr = new Date().toDateString();
+  const pendingCount = orders.filter((o) => ['ordered', 'identity_verified', 'scheduled'].includes(o.status)).length;
+  const todaysStudiesCount = orders.filter((o) => new Date(o.created_at).toDateString() === todayStr).length;
+  const inProgressCount = orders.filter((o) => ['in_progress', 'images_uploaded', 'under_review', 'submitted_for_interpretation'].includes(o.status)).length;
+  const completedCount = orders.filter((o) => o.status === 'completed').length;
+  const completedTodayCount = orders.filter(
+    (o) => o.status === 'completed' && o.verified_at && new Date(o.verified_at).toDateString() === todayStr
+  ).length || completedCount;
+
+  const filteredOrders = orders.filter((o) => {
+    if (activeTab === 'pending' && !['ordered', 'identity_verified', 'scheduled'].includes(o.status)) return false;
+    if (activeTab === 'in_progress' && !['in_progress', 'images_uploaded', 'under_review', 'submitted_for_interpretation'].includes(o.status)) return false;
+    if (activeTab === 'completed' && o.status !== 'completed') return false;
+
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      o.patient_name?.toLowerCase().includes(q) ||
+      (o.patient_mrn || '').toLowerCase().includes(q) ||
+      (o.accession_number || '').toLowerCase().includes(q) ||
+      o.study_type?.toLowerCase().includes(q) ||
+      (o.doctor_name || '').toLowerCase().includes(q)
+    );
+  });
 
   const {
     page,
@@ -198,604 +392,649 @@ const RadiologyPage: React.FC = () => {
     setPage,
     setLimit,
     totalItems,
-    paginatedItems: paginatedTests,
-  } = useClientPagination(filteredTests || []);
+    paginatedItems: paginatedOrders,
+  } = useClientPagination(filteredOrders, 8);
+
+  const activeImage = selectedImages[activeImageIdx] || null;
+  const isEditableStudy = canEditReport && selectedOrder && selectedOrder.status !== 'completed' && selectedOrder.status !== 'cancelled';
 
   return (
-    <div className="space-y-6">
-      {/* ── Premium Radiology Header ─────────────────────────────────── */}
-      <DashboardHeader
-        title="Radiology & Diagnostic Imaging"
-        subtitle="Order medical scans, track image studies, and run AI deep CNN classifications with Grad-CAM heatmaps"
-        badge="Imaging Center"
-        icon={FlaskConical}
-        actions={
-          can('lab_tests:create') && (
+    <div className="space-y-5">
+      {toast && <StatusToast type={toast.type} message={toast.msg} onClose={() => setToast(null)} />}
+
+      {/* ── Page Header ─────────────────────────────────────────────────── */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Radiology Dashboard
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            Review medical imaging examinations, inspect stored scans, and view diagnostic reports
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {can('radiology:create') && (
             <button
+              type="button"
               onClick={() => {
-                setOrderForm({ patient_id: '', test_name: 'Chest X-Ray', test_type: 'radiology', priority: 'normal', notes: '' });
+                setOrderForm({
+                  patient_id: urlPatientId || '',
+                  study_type: 'Chest X-Ray (PA/Lateral)',
+                  modality: 'X-Ray',
+                  body_part: 'Chest',
+                  clinical_indication: '',
+                  priority: 'routine',
+                  notes: '',
+                });
                 setShowOrderModal(true);
               }}
-              className="h-9 px-4 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-xs font-bold shadow-xs transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+              className="h-9 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Order Diagnostic Scan</span>
+              <span>Order Imaging Study</span>
             </button>
-          )
-        }
-      />
-
-      {/* ── Metric Cards ─────────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
-        <StatisticCard
-          title="Total Imaging Orders"
-          value={tests.length}
-          icon={FlaskConical}
-          variant="cyan"
-          subtitle="All studies"
-        />
-        <StatisticCard
-          title="Awaiting Review"
-          value={tests.filter(t => t.status === 'pending' || t.status === 'in_progress').length}
-          icon={Activity}
-          variant="amber"
-          subtitle="Pending radiologist"
-        />
-        <StatisticCard
-          title="Completed Studies"
-          value={tests.filter(t => t.status === 'completed').length}
-          icon={Eye}
-          variant="teal"
-          subtitle="Diagnostics verified"
-        />
-      </div>
-
-      {/* Filters & Search */}
-      <div className="flex flex-col sm:flex-row gap-3 bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-        <div className="relative flex-1">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search by patient name, study type, or doctor..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-cyan-500 bg-white dark:bg-slate-900 dark:text-white"
-          />
+          )}
+          <button
+            type="button"
+            onClick={() => fetchOrders(true)}
+            disabled={loading}
+            className="h-9 w-9 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+            title="Refresh"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-blue-600' : ''}`} />
+          </button>
         </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-cyan-500 bg-white dark:bg-slate-900 dark:text-white"
+      </div>
+
+      {/* ── 4 Clean KPI Cards (matching reference mockup) ─────────────── */}
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <button
+          type="button"
+          onClick={() => setActiveTab('pending')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs hover:shadow-md hover:border-blue-300 transition flex items-center justify-between gap-3 cursor-pointer"
         >
-          <option value="">All Statuses</option>
-          <option value="pending">Pending</option>
-          <option value="in_progress">In Progress</option>
-          <option value="completed">Completed</option>
-          <option value="cancelled">Cancelled</option>
-        </select>
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
+              <FileText className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white leading-none">{pendingCount}</div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1">Pending Reports</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-sky-600 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('all')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs hover:shadow-md hover:border-cyan-300 transition flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-full bg-teal-500 text-white flex items-center justify-center shadow-sm shrink-0">
+              <Calendar className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white leading-none">{todaysStudiesCount}</div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1">Today's Studies</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-sky-600 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('in_progress')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs hover:shadow-md hover:border-indigo-300 transition flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-full bg-indigo-500 text-white flex items-center justify-center shadow-sm shrink-0">
+              <ImageIcon className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white leading-none">{inProgressCount}</div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1">In Progress</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-sky-600 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('completed')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs hover:shadow-md hover:border-emerald-300 transition flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-sm shrink-0">
+              <Check className="w-5 h-5 stroke-[2.75]" />
+            </div>
+            <div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white leading-none">{completedTodayCount}</div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1">Completed Today</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-sky-600 shrink-0" />
+        </button>
       </div>
 
-      {/* Mobile Card List (< sm) */}
-      <div className="sm:hidden space-y-3">
-        {loading ? (
-          <div className="p-8 text-center text-slate-400 text-xs">Loading imaging scans...</div>
-        ) : filteredTests.length === 0 ? (
-          <div className="p-8 text-center text-slate-400 text-xs bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
-            No radiology scans matching the criteria.
+      {/* ── Main 2-Column Split Workspace ──────────────────────────────── */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* LEFT COLUMN (8 cols): Radiology Worklist */}
+        <div className="xl:col-span-8 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <ListChecks className="w-5 h-5 text-blue-600 shrink-0" />
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                Radiology Worklist
+              </h2>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {[
+                { id: 'all', label: `All (${orders.length})` },
+                { id: 'pending', label: `Pending (${pendingCount})` },
+                { id: 'in_progress', label: `In Progress (${inProgressCount})` },
+                { id: 'completed', label: `Completed (${completedCount})` },
+              ].map((pill) => {
+                const isActive = activeTab === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setActiveTab(pill.id)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+                      isActive
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        ) : (
-          paginatedTests.map((test) => (
-            <div key={test.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">{test.patient_name}</h4>
-                  <span className="text-[11px] font-mono text-cyan-600 dark:text-cyan-400">ID #{test.patient_id}</span>
+
+          <div className="px-5 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by patient name, PAT-ID, procedure, or requesting doctor..."
+                className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="p-10 text-center text-xs text-slate-400">Loading radiology studies...</div>
+          ) : filteredOrders.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-400">No radiology studies matching the selected filters.</div>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-400 bg-slate-50/40 dark:bg-slate-900">
+                      <th className="py-3 pl-5 pr-2 text-left">#</th>
+                      <th className="py-3 px-3 text-left">Patient</th>
+                      <th className="py-3 px-3 text-left">Procedure</th>
+                      <th className="py-3 px-3 text-left whitespace-nowrap">Requesting Doctor</th>
+                      <th className="py-3 px-3 text-left">Priority</th>
+                      <th className="py-3 px-3 text-left whitespace-nowrap">Requested At</th>
+                      <th className="py-3 px-3 text-left">Status</th>
+                      <th className="py-3 pl-3 pr-5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                    {paginatedOrders.map((order, idx) => {
+                      const rowNum = (page - 1) * limit + idx + 1;
+                      const isSelected = selectedOrder?.id === order.id;
+                      const patCode = order.patient_mrn || `PAT-${order.patient_id}`;
+                      const requestedLabel = new Date(order.created_at).toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+
+                      return (
+                        <tr
+                          key={order.id}
+                          onClick={() => selectOrderForViewer(order)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                              : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <td className="py-3.5 pl-5 pr-2 font-bold text-slate-700 dark:text-slate-300">{rowNum}</td>
+                          <td className="py-3.5 px-3">
+                            <div className="font-bold text-slate-900 dark:text-white leading-snug">
+                              {order.patient_name}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                              <span>{patCode}</span>
+                              {order.patient_verified && (
+                                <span title="Identity Verified" className="inline-flex">
+                                  <ShieldCheck className="w-3 h-3 text-emerald-600 inline" />
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3">
+                            <div className="flex items-center gap-2">
+                              <span className="w-7 h-7 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0 border border-blue-100 dark:border-blue-900">
+                                <Scan className="w-3.5 h-3.5" />
+                              </span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                {order.study_type}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            Dr. {order.doctor_name || 'Clinician'}
+                          </td>
+                          <td className="py-3.5 px-3">
+                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${PRIORITY_STYLES[(order.priority || 'routine').toLowerCase()] || PRIORITY_STYLES.routine}`}>
+                              {formatPriorityLabel(order.priority)}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap text-[11px]">
+                            {requestedLabel}
+                          </td>
+                          <td className="py-3.5 px-3">
+                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${STATUS_STYLES[order.status] || 'bg-slate-100 text-slate-700'}`}>
+                              {STATUS_LABELS[order.status] || order.status}
+                            </span>
+                          </td>
+                          <td className="py-3.5 pl-3 pr-5 text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => selectOrderForViewer(order)}
+                                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition shadow-2xs cursor-pointer"
+                              >
+                                View
+                              </button>
+                              {can('radiology:delete') && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(order.id)}
+                                  className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg cursor-pointer"
+                                  title="Delete Order"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <TablePagination
+                page={page}
+                limit={limit}
+                totalItems={totalItems}
+                onPageChange={setPage}
+                onLimitChange={setLimit}
+                itemLabel="studies"
+              />
+            </>
+          )}
+        </div>
+
+        {/* RIGHT COLUMN (4 cols): Imaging Viewer + Radiology Report */}
+        <div className="xl:col-span-4 space-y-5">
+          {/* Card 1: Imaging Viewer */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ImageIcon className="w-4 h-4 text-blue-600" />
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Imaging Viewer</h3>
+              </div>
+              {activeImage && canEditReport && (
+                <button
+                  type="button"
+                  onClick={handleRunAiOnImage}
+                  disabled={runningAi}
+                  className="px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-700 dark:bg-violet-950/50 dark:text-violet-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-3 h-3" /> {runningAi ? 'Analyzing...' : 'AI Assist'}
+                </button>
+              )}
+            </div>
+
+            <div className="p-3">
+              <div className="relative bg-slate-950 rounded-xl overflow-hidden border border-slate-800">
+                <div className="px-3 py-2 flex items-center justify-between text-white bg-gradient-to-b from-black/80 to-transparent">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold truncate">
+                      {selectedOrder ? selectedOrder.study_type : 'No Study Selected'}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-300">
+                      {selectedOrder ? (selectedOrder.patient_mrn || `PAT-${selectedOrder.patient_id}`) : '—'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-slate-200 shrink-0">
+                    <span className="text-[10px] font-mono mr-1">Zoom: {Math.round(zoom * 100)}%</span>
+                    <button
+                      type="button"
+                      onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
+                      className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                      title="Zoom In"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+                      className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                      title="Zoom Out"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInvertColors((v) => !v)}
+                      className={`p-1 rounded cursor-pointer ${invertColors ? 'bg-blue-600 text-white' : 'hover:bg-white/15'}`}
+                      title="Invert Contrast"
+                    >
+                      <Contrast className="w-3.5 h-3.5" />
+                    </button>
+                    {activeImage && (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxUrl(activeImage.url)}
+                        className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                        title="Fullscreen"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${STATUS_COLORS[test.status] || ''}`}>
-                  {test.status.replace('_', ' ')}
+
+                <div className="h-64 flex items-center justify-center overflow-auto px-8 pb-3 relative">
+                  {loadingDetail ? (
+                    <div className="text-xs text-slate-400">Loading study images...</div>
+                  ) : !activeImage ? (
+                    <div className="text-center text-slate-400">
+                      <Scan className="w-10 h-10 mx-auto mb-2 opacity-40" />
+                      <p className="text-xs">No images uploaded for this study yet.</p>
+                    </div>
+                  ) : (
+                    <AuthenticatedRadiologyImage
+                      url={activeImage.url}
+                      alt={activeImage.file_name}
+                      mimeType={activeImage.mime_type}
+                      className="max-h-full max-w-full object-contain transition-transform duration-150"
+                      style={{
+                        transform: `scale(${zoom})`,
+                        filter: invertColors ? 'invert(1)' : undefined,
+                      }}
+                    />
+                  )}
+
+                  {selectedImages.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setActiveImageIdx((i) => (i - 1 + selectedImages.length) % selectedImages.length)}
+                        className="absolute left-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-slate-800/80 hover:bg-slate-700 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveImageIdx((i) => (i + 1) % selectedImages.length)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-slate-800/80 hover:bg-slate-700 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {activeImage?.ai_analysis && (
+                  <div className="px-3 py-2 bg-violet-950/80 border-t border-violet-800 text-[11px] text-violet-100">
+                    <span className="font-bold">AI Assist:</span> {activeImage.ai_analysis.prediction} ({((activeImage.ai_analysis.confidence || 0) * 100).toFixed(1)}%)
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Card 2: Radiology Report */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-blue-600" />
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Radiology Report</h3>
+              </div>
+              {selectedOrder && (
+                <span className="text-[10px] font-mono text-slate-500">
+                  {selectedOrder.accession_number || `RAD-${selectedOrder.id}`}
                 </span>
-              </div>
+              )}
+            </div>
 
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 text-xs space-y-1">
-                <div className="font-bold text-slate-800 dark:text-slate-200">{test.test_name}</div>
-                <div className="text-[11px] text-slate-500">
-                  Ordered by Dr. {test.doctor_name || 'Clinician'} • {new Date(test.requested_date).toLocaleDateString()}
+            {!selectedOrder ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Select a study from the Radiology Worklist to inspect its report.
+              </div>
+            ) : isEditableStudy ? (
+              <div className="p-4 space-y-3 text-xs">
+                <div>
+                  <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">
+                    Findings <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={reportForm.findings}
+                    onChange={(e) => setReportForm((f) => ({ ...f, findings: e.target.value }))}
+                    placeholder="No acute cardiopulmonary abnormality. Lungs are clear. Cardiomediastinal silhouette is within normal limits."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">
+                    Impression <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    list="rad-impression-presets"
+                    value={reportForm.impression}
+                    onChange={(e) => setReportForm((f) => ({ ...f, impression: e.target.value }))}
+                    placeholder="Normal Study"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <datalist id="rad-impression-presets">
+                    {IMPRESSION_PRESETS.map((p) => (
+                      <option key={p} value={p} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleSaveReport('verify')}
+                    className="py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    {submitting ? 'Submitting...' : 'Submit Report'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleSaveReport('draft')}
+                    className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-blue-700 dark:text-blue-300 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Save Draft
+                  </button>
                 </div>
               </div>
-
-              <div className="flex items-center gap-2 pt-1">
-                {test.status === 'pending' && user?.role === 'lab_technician' && (
-                  <button
-                    onClick={() => handleStatusUpdate(test.id, 'in_progress')}
-                    className="flex-1 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold"
-                  >
-                    Accept Scan
-                  </button>
-                )}
-                {test.status === 'in_progress' && user?.role === 'lab_technician' && (
-                  <button
-                    onClick={() => {
-                      setSelectedTest(test);
-                      setSelectedFile(null);
-                      setFilePreview(null);
-                      setAnalysisResult(null);
-                      setShowAnalysisModal(true);
-                    }}
-                    className="flex-1 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1"
-                  >
-                    <Play className="w-3.5 h-3.5" /> AI Classify
-                  </button>
-                )}
-                {test.results && (
-                  <button
-                    onClick={() => {
-                      setSelectedTest(test);
-                      setShowViewModal(true);
-                    }}
-                    className="flex-1 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold"
-                  >
-                    View Report
-                  </button>
+            ) : (
+              <div className="p-4 space-y-3 text-xs">
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Findings</label>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 whitespace-pre-line">
+                    {selectedOrder.findings || 'Examination in progress — findings pending completion.'}
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Impression</label>
+                  <div className="p-3 rounded-xl bg-blue-50/50 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900 font-semibold text-slate-900 dark:text-white">
+                    {selectedOrder.impression || 'Pending'}
+                  </div>
+                </div>
+                {selectedOrder.status === 'completed' && (
+                  <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800">
+                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Verified Report
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAuthenticatedPdf(
+                          `/api/documents/radiology-report/${selectedOrder.id}/pdf`,
+                          `RadiologyReport-${selectedOrder.id}.pdf`
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Official PDF
+                    </button>
+                  </div>
                 )}
               </div>
-            </div>
-          ))
-        )}
-        {!loading && totalItems > 0 && (
-          <div className="rounded-2xl border border-border bg-card overflow-hidden shadow-sm">
-            <TablePagination
-              page={page}
-              limit={limit}
-              totalItems={totalItems}
-              onPageChange={setPage}
-              onLimitChange={setLimit}
-              itemLabel="scans"
-            />
+            )}
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Main Table (Desktop >= sm) */}
-      <div className="hidden sm:block bg-card rounded-2xl shadow-sm border border-border overflow-hidden">
-        {loading ? (
-          <div className="p-8 text-center text-muted-foreground">Loading imaging scans...</div>
-        ) : filteredTests.length === 0 ? (
-          <div className="p-8 text-center text-muted-foreground">No radiology scans matching the criteria.</div>
-        ) : (
-          <>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse">
-                <thead>
-                  <tr className="bg-primary text-primary-foreground">
-                    <th className="px-4 py-3.5 text-left text-xs font-bold tracking-wide select-none whitespace-nowrap">Patient</th>
-                    <th className="px-4 py-3.5 text-left text-xs font-bold tracking-wide select-none whitespace-nowrap">Scan Details</th>
-                    <th className="px-4 py-3.5 text-left text-xs font-bold tracking-wide select-none whitespace-nowrap">Requested By</th>
-                    <th className="px-4 py-3.5 text-left text-xs font-bold tracking-wide select-none whitespace-nowrap">Priority</th>
-                    <th className="px-4 py-3.5 text-left text-xs font-bold tracking-wide select-none whitespace-nowrap">Status</th>
-                    <th className="px-4 py-3.5 text-right text-xs font-bold tracking-wide select-none whitespace-nowrap">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border text-xs">
-                  {paginatedTests.map((test) => (
-                  <tr key={test.id} className="hover:bg-primary/[0.03] transition-colors">
-                    <td className="px-4 py-3.5 font-semibold text-foreground">
-                      {test.patient_name}
-                      <span className="block text-xs font-normal text-muted-foreground">ID: #{test.patient_id}</span>
-                    </td>
-                    <td className="px-4 py-3.5 text-foreground">
-                      <span className="font-semibold text-blue-600 dark:text-blue-400">{test.test_name}</span>
-                      <span className="block text-xs text-muted-foreground">Requested: {new Date(test.requested_date).toLocaleDateString()}</span>
-                    </td>
-                    <td className="px-4 py-3.5 text-muted-foreground">
-                      Dr. {test.doctor_name || 'System Admin'}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className={`text-xs px-2.5 py-1 rounded-full font-semibold capitalize ${PRIORITY_COLORS[test.priority] || ''}`}>
-                        {test.priority}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className={`text-xs px-2.5 py-1 rounded-full font-semibold capitalize ${STATUS_COLORS[test.status] || ''}`}>
-                        {test.status.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        {test.status === 'pending' && user?.role === 'lab_technician' && (
-                          <button
-                            onClick={() => handleStatusUpdate(test.id, 'in_progress')}
-                            className="px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-300 rounded-lg text-xs font-semibold"
-                          >
-                            Accept Request
-                          </button>
-                        )}
-
-                        {test.status === 'in_progress' && user?.role === 'lab_technician' && (
-                          <button
-                            onClick={() => {
-                              setSelectedTest(test);
-                              setAnalysisResult(null);
-                              setSelectedFile(null);
-                              setFilePreview(null);
-                              setAnalysisForm({
-                                analysis_type: test.test_name.toLowerCase().includes('pneumonia') || test.test_name.toLowerCase().includes('chest') ? 'pneumonia_detection' : test.test_name.toLowerCase().includes('fracture') || test.test_name.toLowerCase().includes('bone') ? 'fracture_detection' : 'tumor_detection',
-                                image_type: test.test_name.toLowerCase().includes('mri') ? 'mri' : test.test_name.toLowerCase().includes('ct') ? 'ct' : test.test_name.toLowerCase().includes('ultrasound') ? 'ultrasound' : 'xray'
-                              });
-                              setShowAnalysisModal(true);
-                            }}
-                            className="flex items-center gap-1 px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-                          >
-                            <Play className="w-3 h-3" /> Run AI CNN
-                          </button>
-                        )}
-
-                        {test.status === 'completed' && (
-                          <button
-                            onClick={() => {
-                              setSelectedTest(test);
-                              setShowViewModal(true);
-                            }}
-                            className="flex items-center gap-1 px-3 py-1.5 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-650 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-semibold"
-                          >
-                            <Eye className="w-3.5 h-3.5" /> View Findings
-                          </button>
-                        )}
-
-                        {can('lab_tests:delete') && (
-                          <button
-                            onClick={() => handleDelete(test.id)}
-                            className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <TablePagination
-            page={page}
-            limit={limit}
-            totalItems={totalItems}
-            onPageChange={setPage}
-            onLimitChange={setLimit}
-            itemLabel="scans"
-          />
-          </>
-        )}
-      </div>
-
-      {/* Modal: Order Scan */}
+      {/* ── Modal: Doctor Order Imaging Study ──────────────────────────── */}
       {showOrderModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm">
-          <div className="bg-white dark:bg-gray-800 w-full max-w-md rounded-2xl shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-700">
-              <span className="font-bold text-gray-900 dark:text-white">Order Radiology Scan</span>
-              <button onClick={() => setShowOrderModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="bg-card border border-border w-full max-w-md rounded-2xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+              <span className="font-bold text-sm text-foreground">Order Radiology Examination</span>
+              <button onClick={() => setShowOrderModal(false)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            <form onSubmit={handleOrderSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleOrderSubmit} className="p-5 space-y-3.5 text-xs">
               <div>
-                <label className={lbl}>Patient ID</label>
+                <label className="block font-bold text-foreground mb-1">Patient ID *</label>
                 <input
                   type="number"
                   required
                   placeholder="e.g. 1"
                   value={orderForm.patient_id}
                   onChange={(e) => setOrderForm({ ...orderForm, patient_id: e.target.value })}
-                  className={inp}
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-foreground"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-foreground mb-1">Modality</label>
+                  <select
+                    value={orderForm.modality}
+                    onChange={(e) => setOrderForm({ ...orderForm, modality: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-foreground"
+                  >
+                    <option value="X-Ray">X-Ray</option>
+                    <option value="Ultrasound">Ultrasound</option>
+                    <option value="CT">CT Scan</option>
+                    <option value="MRI">MRI</option>
+                    <option value="Mammography">Mammography</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-foreground mb-1">Priority</label>
+                  <select
+                    value={orderForm.priority}
+                    onChange={(e) => setOrderForm({ ...orderForm, priority: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-foreground"
+                  >
+                    <option value="routine">Routine</option>
+                    <option value="urgent">Urgent</option>
+                    <option value="stat">STAT / Emergency</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-foreground mb-1">Study Type *</label>
+                <input
+                  type="text"
+                  required
+                  value={orderForm.study_type}
+                  onChange={(e) => setOrderForm({ ...orderForm, study_type: e.target.value })}
+                  placeholder="e.g. Chest X-Ray (PA/Lateral)"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-foreground"
                 />
               </div>
               <div>
-                <label className={lbl}>Scan Type</label>
-                <select
-                  value={orderForm.test_name}
-                  onChange={(e) => setOrderForm({ ...orderForm, test_name: e.target.value })}
-                  className={inp}
-                >
-                  <option value="Chest X-Ray">Chest X-Ray</option>
-                  <option value="Brain MRI">Brain MRI</option>
-                  <option value="Abdominal CT Scan">Abdominal CT Scan</option>
-                  <option value="Limb X-Ray (Fracture Check)">Limb X-Ray (Fracture Check)</option>
-                  <option value="Pelvic Ultrasound">Pelvic Ultrasound</option>
-                </select>
+                <label className="block font-bold text-foreground mb-1">Body Part</label>
+                <input
+                  type="text"
+                  value={orderForm.body_part}
+                  onChange={(e) => setOrderForm({ ...orderForm, body_part: e.target.value })}
+                  placeholder="e.g. Chest, Abdomen"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-foreground"
+                />
               </div>
               <div>
-                <label className={lbl}>Priority</label>
-                <select
-                  value={orderForm.priority}
-                  onChange={(e) => setOrderForm({ ...orderForm, priority: e.target.value })}
-                  className={inp}
-                >
-                  <option value="low">Low</option>
-                  <option value="normal">Normal</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent / Emergency</option>
-                </select>
-              </div>
-              <div>
-                <label className={lbl}>Clinical Notes / Symptoms</label>
+                <label className="block font-bold text-foreground mb-1">Clinical Indication</label>
                 <textarea
-                  rows={3}
-                  placeholder="Describe patient condition and imaging requests..."
-                  value={orderForm.notes}
-                  onChange={(e) => setOrderForm({ ...orderForm, notes: e.target.value })}
-                  className={inp}
+                  rows={2}
+                  value={orderForm.clinical_indication}
+                  onChange={(e) => setOrderForm({ ...orderForm, clinical_indication: e.target.value })}
+                  placeholder="Suspected pathology, symptoms..."
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-foreground"
                 />
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-sm"
+                disabled={submitting}
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs cursor-pointer disabled:opacity-50"
               >
-                Submit Imaging Order
+                {submitting ? 'Submitting...' : 'Submit Imaging Request'}
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* Modal: Run AI CNN Diagnosis */}
-      {showAnalysisModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white dark:bg-gray-800 w-full max-w-3xl rounded-2xl shadow-xl overflow-hidden my-8">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-700">
-              <div>
-                <span className="font-bold text-gray-900 dark:text-white block">AI CNN Medical Image Analysis</span>
-                <span className="text-xs text-gray-400">Radiology ID: #{selectedTest?.id} - {selectedTest?.test_name} for {selectedTest?.patient_name}</span>
-              </div>
-              <button onClick={() => { setShowAnalysisModal(false); fetchRadiologyTests(); }} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-            </div>
-            
-            <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-gray-100 dark:divide-gray-700">
-              {/* Left Column: Form & Scan Upload */}
-              <div className="p-5 space-y-4">
-                <form onSubmit={handleRunAIAnalysis} className="space-y-4">
-                  <div>
-                    <label className={lbl}>Select Scan File (DICOM / JPEG / PNG)</label>
-                    <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-xl hover:border-blue-500 transition-colors">
-                      <div className="space-y-1 text-center">
-                        <Upload className="mx-auto h-8 w-8 text-gray-400" />
-                        <div className="flex text-sm text-gray-600 dark:text-gray-400">
-                          <label className="relative cursor-pointer bg-white dark:bg-gray-800 rounded-md font-semibold text-blue-600 hover:text-blue-500">
-                            <span>Upload a file</span>
-                            <input type="file" className="sr-only" accept="image/*" onChange={handleFileChange} />
-                          </label>
-                        </div>
-                        <p className="text-xs text-gray-500">PNG, JPG, BMP up to 10MB</p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className={lbl}>Imaging Source</label>
-                      <select
-                        value={analysisForm.image_type}
-                        onChange={(e) => setAnalysisForm({ ...analysisForm, image_type: e.target.value })}
-                        className={inp}
-                      >
-                        <option value="xray">X-Ray</option>
-                        <option value="mri">MRI Scan</option>
-                        <option value="ct">CT Scan</option>
-                        <option value="ultrasound">Ultrasound</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className={lbl}>Target Analysis</label>
-                      <select
-                        value={analysisForm.analysis_type}
-                        onChange={(e) => setAnalysisForm({ ...analysisForm, analysis_type: e.target.value })}
-                        className={inp}
-                      >
-                        <option value="pneumonia_detection">Pneumonia Check</option>
-                        <option value="fracture_detection">Fracture Check</option>
-                        <option value="tumor_detection">Tumor Check</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={analyzing}
-                    className="w-full flex items-center justify-center gap-2 py-3 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground font-bold rounded-xl text-sm shadow-md transition-all active:scale-95 cursor-pointer"
-                  >
-                    {analyzing ? (
-                      <>
-                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        Processing CNN Classifier...
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-4 h-4" /> Run Deep Learning Analysis
-                      </>
-                    )}
-                  </button>
-                </form>
-
-                {/* Upload Preview */}
-                {filePreview && (
-                  <div className="relative border border-gray-150 dark:border-gray-700 rounded-xl overflow-hidden bg-gray-50 dark:bg-gray-900 p-2 text-center">
-                    <p className="text-xs font-semibold text-gray-400 mb-1">Uploaded Scan Input</p>
-                    <img src={filePreview} alt="Uploaded Scan" className="max-h-48 mx-auto rounded-lg object-contain bg-black" />
-                  </div>
-                )}
-              </div>
-
-              {/* Right Column: AI Analysis Output */}
-              <div className="p-5 bg-gray-50/50 dark:bg-gray-800/20 flex flex-col justify-between">
-                {!analysisResult && !analyzing && (
-                  <div className="flex flex-col items-center justify-center text-center h-full py-12 text-gray-400 dark:text-gray-500">
-                    <Activity className="w-12 h-12 mb-3 text-gray-300 dark:text-gray-700" />
-                    <p className="font-semibold text-sm">Awaiting AI Execution</p>
-                    <p className="text-xs max-w-xs mt-1">Upload a scan and select the diagnostic classifier to render neural net predictions.</p>
-                  </div>
-                )}
-
-                {analyzing && (
-                  <div className="flex flex-col items-center justify-center text-center h-full py-12">
-                    <div className="w-10 h-10 border-4 border-sky-600 border-t-transparent rounded-full animate-spin mb-4" />
-                    <p className="font-semibold text-sm text-gray-700 dark:text-gray-300">Segmenting Scan Structures...</p>
-                    <p className="text-xs text-gray-500 mt-1 animate-pulse">Running forward propagation and generating heatmaps...</p>
-                  </div>
-                )}
-
-                {analysisResult && (
-                  <div className="space-y-4 h-full flex flex-col justify-between">
-                    <div>
-                      {/* Prediction Title */}
-                      <div className="flex items-center gap-2 p-3 bg-white dark:bg-gray-800 rounded-xl border border-gray-150 dark:border-gray-700 shadow-sm mb-3">
-                        <AlertCircle className={`w-5 h-5 ${analysisResult.confidence > 0.5 && analysisResult.prediction.includes('Detected') ? 'text-red-500' : 'text-green-500'}`} />
-                        <div>
-                          <span className="text-xs text-gray-400 block font-semibold uppercase">Classification Prediction</span>
-                          <span className="text-sm font-bold text-gray-800 dark:text-white">{analysisResult.prediction}</span>
-                        </div>
-                      </div>
-
-                      {/* Confidence Score bar */}
-                      <div className="mb-4">
-                        <div className="flex justify-between text-xs font-semibold mb-1">
-                          <span className="text-gray-500 dark:text-gray-400">CNN Model Confidence</span>
-                          <span className="text-blue-600 dark:text-blue-400">{(analysisResult.confidence * 100).toFixed(1)}%</span>
-                        </div>
-                        <div className="w-full bg-gray-200 dark:bg-gray-700 h-2 rounded-full overflow-hidden">
-                          <div className="bg-sky-600 h-full transition-all duration-1000" style={{ width: `${analysisResult.confidence * 100}%` }} />
-                        </div>
-                      </div>
-
-                      {/* Bullet points for findings */}
-                      <div className="space-y-2.5">
-                        <div>
-                          <span className="text-xs font-bold text-gray-500 dark:text-gray-400 block mb-1">Key Diagnostic Findings</span>
-                          <ul className="text-xs text-gray-600 dark:text-gray-300 list-disc list-inside space-y-1">
-                            {analysisResult.findings.map((f, i) => <li key={i}>{f}</li>)}
-                          </ul>
-                        </div>
-                        <div>
-                          <span className="text-xs font-bold text-gray-500 dark:text-gray-400 block mb-1">Clinical Recommendations</span>
-                          <ul className="text-xs text-gray-600 dark:text-gray-300 list-disc list-inside space-y-1">
-                            {analysisResult.recommendations.map((r, i) => <li key={i}>{r}</li>)}
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Grad-CAM Heatmap Visualization Panel */}
-                    {analysisResult.heatmap_data && (
-                      <div className="mt-4 border border-gray-150 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-xl p-3 shadow-sm">
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-xs font-bold text-gray-600 dark:text-gray-300 flex items-center gap-1">
-                            <Sliders className="w-3.5 h-3.5 text-blue-600" /> Grad-CAM Heatmap
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setShowHeatmap(!showHeatmap)}
-                            className="text-xs text-blue-600 dark:text-blue-400 flex items-center gap-1 hover:underline"
-                          >
-                            {showHeatmap ? <><EyeOff className="w-3.5 h-3.5" /> Hide</> : <><Eye className="w-3.5 h-3.5" /> Toggle</>}
-                          </button>
-                        </div>
-                        
-                        {showHeatmap && (
-                          <div className="space-y-2">
-                            {/* Blended Stack Layer container */}
-                            <div className="relative w-full aspect-square max-w-[200px] mx-auto bg-black rounded-lg overflow-hidden border border-gray-200">
-                              {/* Bottom: original image */}
-                              {filePreview && (
-                                <img src={filePreview} alt="Base scan" className="absolute inset-0 w-full h-full object-contain" />
-                              )}
-                              {/* Top: heatmap layer with dynamic opacity blend */}
-                              <img
-                                src={`data:image/jpeg;base64,${analysisResult.heatmap_data}`}
-                                alt="Grad-CAM"
-                                className="absolute inset-0 w-full h-full object-contain mix-blend-screen transition-opacity"
-                                style={{ opacity: heatmapOpacity / 100 }}
-                              />
-                            </div>
-                            
-                            {/* Opacity slider */}
-                            <div className="flex items-center gap-2">
-                              <span className="text-[10px] text-gray-400 font-semibold uppercase">Blend Opacity</span>
-                              <input
-                                type="range"
-                                min="0"
-                                max="100"
-                                value={heatmapOpacity}
-                                onChange={(e) => setHeatmapOpacity(parseInt(e.target.value))}
-                                className="flex-1 h-1 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
-                              />
-                              <span className="text-[10px] text-gray-400 font-mono w-6 text-right">{heatmapOpacity}%</span>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Metadata */}
-                    <div className="text-[10px] text-gray-400 flex justify-between border-t border-gray-100 dark:border-gray-700 pt-2 mt-3">
-                      <span>Source: {analysisResult.serviceUsed === 'cnn_microservice_active' ? 'FastAPI CNN' : 'Simulated CNN'}</span>
-                      <span>Ready for Radiologist validation</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-            
-            <div className="bg-gray-50 dark:bg-gray-700/30 px-5 py-3 border-t border-gray-100 dark:border-gray-700 flex justify-end">
-              <button
-                onClick={() => { setShowAnalysisModal(false); fetchRadiologyTests(); }}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold"
-              >
-                Save & Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: View Findings */}
-      {showViewModal && selectedTest && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm">
-          <div className="bg-white dark:bg-gray-800 w-full max-w-md rounded-2xl shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-700">
-              <div>
-                <span className="font-bold text-gray-900 dark:text-white block">Imaging Results</span>
-                <span className="text-xs text-gray-400">Radiology ID: #{selectedTest.id}</span>
-              </div>
-              <button onClick={() => setShowViewModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-            </div>
-            <div className="p-5 space-y-4">
-              <div>
-                <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 block mb-0.5">Patient Name</span>
-                <p className="text-sm font-bold text-gray-900 dark:text-white">{selectedTest.patient_name}</p>
-              </div>
-              <div>
-                <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 block mb-0.5">Requested Scan</span>
-                <p className="text-sm text-gray-800 dark:text-gray-200 font-medium">{selectedTest.test_name}</p>
-              </div>
-              <div>
-                <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 block mb-0.5">Physician Notes</span>
-                <p className="text-sm text-gray-700 dark:text-gray-300 italic bg-gray-50 dark:bg-gray-900/40 p-2.5 rounded-lg border border-gray-100 dark:border-gray-700">
-                  "{selectedTest.notes || 'No notes provided.'}"
-                </p>
-              </div>
-              <div className="border-t border-gray-100 dark:border-gray-700 pt-3">
-                <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 block mb-1">Diagnostic Report Findings</span>
-                <div className="text-sm text-gray-800 dark:text-gray-200 bg-blue-50/50 dark:bg-blue-900/10 p-3 rounded-lg border border-blue-100/50 dark:border-blue-900/30 whitespace-pre-line font-mono text-xs">
-                  {selectedTest.results || 'No report findings uploaded.'}
-                </div>
-              </div>
-            </div>
-            <div className="bg-gray-50 dark:bg-gray-700/30 px-5 py-3 border-t border-gray-100 dark:border-gray-700 flex justify-end">
-              <button
-                onClick={() => setShowViewModal(false)}
-                className="px-4 py-1.5 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-650 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-bold"
-              >
-                Close
-              </button>
-            </div>
+      {/* ── Lightbox Image Preview ─────────────────────────────────────── */}
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/90 flex items-center justify-center p-4"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxUrl(null)}
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div className="max-w-4xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+            <AuthenticatedRadiologyImage
+              url={lightboxUrl}
+              alt="Diagnostic radiograph preview"
+              className="max-h-[85vh] max-w-full object-contain rounded-lg"
+            />
           </div>
         </div>
       )}

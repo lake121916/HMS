@@ -9,7 +9,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import {
   Search, UserPlus, Users, Clock,
-  Eye, Stethoscope, Receipt, Calendar, QrCode, Plus, ArrowRight,
+  Eye, Stethoscope, Receipt, Calendar, Plus, ArrowRight,
   CheckCircle2, Printer, Banknote, ShieldCheck, X,
   Loader2, ClipboardList, History, Ban, MoreVertical,
   User, Droplet, Phone, Activity, FlaskConical, Bed, Siren, Info, Send, ShieldAlert
@@ -18,7 +18,6 @@ import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { TablePagination, useClientPagination } from '../components/common/TablePagination';
 import QueueTokenTicket, { QueueTicketData } from '../components/queue/QueueTokenTicket';
 import PatientWristbandModal from '../components/PatientWristbandModal';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import PatientRegistrationModal from '../components/PatientRegistrationModal';
 import { formatVisitDate, formatVisitType, getVisitHistoryStatusBadge, VisitHistoryEntry } from '../components/reception/VisitHistoryPanel';
 import { useToast } from '../contexts/ToastContext';
@@ -312,7 +311,6 @@ const ReceptionistWorkflow: React.FC = () => {
   const [loadingVisitHistory, setLoadingVisitHistory] = useState(false);
   const [printTicket, setPrintTicket] = useState<QueueTicketData | null>(null);
   const [wristbandPatient, setWristbandPatient] = useState<any | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
   const [showRegForm, setShowRegForm] = useState(false);
   const [regSuccessNotice, setRegSuccessNotice] = useState('');
   const [busyEncounterId, setBusyEncounterId] = useState<number | null>(null);
@@ -493,22 +491,6 @@ const ReceptionistWorkflow: React.FC = () => {
       // ignore
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handlePatientScanVerified = async (result: any) => {
-    setShowScannerModal(false);
-    const scannedPatient = result?.patient;
-    if (!scannedPatient) return;
-    try {
-      const res = await api.get(`/patients/${scannedPatient.id}`);
-      openPatientIntakeModal(res.data.data);
-      showToast(
-        'success',
-        `Identified patient: ${scannedPatient.first_name} ${scannedPatient.last_name} (${scannedPatient.mrn || 'ID #' + scannedPatient.id})`
-      );
-    } catch {
-      openPatientIntakeModal(scannedPatient);
     }
   };
 
@@ -781,16 +763,7 @@ const ReceptionistWorkflow: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-10 px-4 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold shadow-2xs transition flex items-center gap-2 cursor-pointer"
-          >
-            <QrCode className="w-4 h-4 text-primary" />
-            <span>Scan QR</span>
-          </button>
-        </div>
+        <div className="flex items-center gap-2.5 flex-wrap" />
       </div>
 
       {/* 4 KPI Summary Cards */}
@@ -1404,17 +1377,6 @@ const ReceptionistWorkflow: React.FC = () => {
                   </button>
                 ) : null}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowStartVisitModal(false);
-                  setShowScannerModal(true);
-                }}
-                className="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <QrCode className="w-4 h-4 text-primary" />
-                <span>Scan QR</span>
-              </button>
             </div>
 
             <div className="overflow-y-auto flex-1">
@@ -2243,15 +2205,6 @@ const ReceptionistWorkflow: React.FC = () => {
         />
       )}
 
-      {/* Patient QR Scanner Modal */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          onPatientVerified={handlePatientScanVerified}
-          continueLabel="Select Patient Record"
-        />
-      )}
     </div>
   );
 };

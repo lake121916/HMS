@@ -30,6 +30,7 @@ const socketService = require('../services/socketService');
 const {
   notifyDoctorPatientAssigned,
   notifyRoles,
+  notifyUsers,
   notifyPatientUser,
   resolvePatientSummary
 } = require('../services/notificationService');
@@ -984,7 +985,7 @@ router.post('/:id/vitals', authenticate,
 
     await client.query('COMMIT');
 
-    resolvePatientSummary(enc.rows[0].patient_id).then((pat) => {
+    resolvePatientSummary(enc.rows[0].patient_id).then(async (pat) => {
       const encLabel = enc.rows[0].encounter_number || `#${enc.rows[0].id}`;
       if (dispatchedToOpd) {
         notifyRoles({
@@ -998,15 +999,32 @@ router.post('/:id/vitals', authenticate,
         }).catch(() => {});
       }
       if (abnormalFlags) {
-        notifyRoles({
-          roles: ['doctor'],
-          patientId: enc.rows[0].patient_id,
-          type: 'alert',
-          title: 'Abnormal Vital Signs Recorded',
-          message: `${pat.name} (${encLabel}) has abnormal vitals: ${abnormalFlags}.`,
-          metadata: { encounter_id: enc.rows[0].id, abnormal_flags: abnormalFlags },
-          excludeUserId: req.user.id
-        }).catch(() => {});
+        const assignRes = await pool.query(
+          `SELECT d.user_id FROM encounter_assignments ea JOIN doctors d ON d.id = ea.doctor_id WHERE ea.encounter_id = $1 ORDER BY ea.assigned_at DESC LIMIT 1`,
+          [enc.rows[0].id]
+        ).catch(() => ({ rows: [] }));
+        const assignedDocUserId = assignRes.rows?.[0]?.user_id;
+        if (assignedDocUserId) {
+          notifyUsers({
+            userIds: [assignedDocUserId],
+            patientId: enc.rows[0].patient_id,
+            type: 'alert',
+            title: 'Abnormal Vital Signs Recorded',
+            message: `${pat.name} (${encLabel}) has abnormal vitals: ${abnormalFlags}.`,
+            metadata: { encounter_id: enc.rows[0].id, abnormal_flags: abnormalFlags },
+            excludeUserId: req.user.id
+          }).catch(() => {});
+        } else {
+          notifyRoles({
+            roles: ['opd_coordinator'],
+            patientId: enc.rows[0].patient_id,
+            type: 'alert',
+            title: 'Abnormal Vital Signs Recorded',
+            message: `${pat.name} (${encLabel}) has abnormal vitals: ${abnormalFlags}.`,
+            metadata: { encounter_id: enc.rows[0].id, abnormal_flags: abnormalFlags },
+            excludeUserId: req.user.id
+          }).catch(() => {});
+        }
       }
     }).catch(() => {});
 
@@ -1152,7 +1170,7 @@ async function handleCoordinatorAssignment(req, res) {
 
     // Check doctor availability and department
     const docRes = await client.query(
-      'SELECT id, first_name, last_name, is_available, department_id FROM doctors WHERE id = $1',
+      'SELECT id, user_id, first_name, last_name, is_available, department_id FROM doctors WHERE id = $1',
       [doctor_id]
     );
     if (!docRes.rows.length) return res.status(404).json({ success: false, message: 'Doctor not found' });
@@ -1252,19 +1270,24 @@ async function handleCoordinatorAssignment(req, res) {
       action: histAction
     });
 
-    // Broadcast real-time socket event for doctor queue update
+    // Emit targeted real-time socket event ONLY to the assigned doctor & OPD coordinators
     try {
-      socketService.broadcast('patient:assigned', {
+      const assignPayload = {
         encounter_id: req.params.id,
         patient_id: enc.rows[0].patient_id,
         department_id,
         department_name: deptName,
         doctor_id: doc.id,
+        doctor_user_id: doc.user_id || null,
         doctor_name: `Dr. ${doc.first_name} ${doc.last_name}`,
         assigned_by: req.user.id,
         action: histAction,
         timestamp: new Date().toISOString()
-      });
+      };
+      if (doc.user_id) {
+        socketService.emitToUser(doc.user_id, 'patient:assigned', assignPayload);
+      }
+      socketService.emitToRole('opd_coordinator', 'patient:assigned', assignPayload);
     } catch (sErr) {}
 
     res.json({
@@ -1720,6 +1743,7 @@ router.get('/:id', authenticate, async (req, res) => {
     const allowClinicalOrders = ['doctor', 'nurse', 'super_admin', 'admin', 'hospital_manager', 'patient'].includes(role);
     const allowPrescriptions = allowClinicalOrders || role === 'pharmacist';
     const allowLabTests = allowClinicalOrders || role === 'lab_technician';
+    const allowRadiologyOrders = allowClinicalOrders || role === 'radiology_technician';
 
     // Fetch related records only when role is authorized
     const [prescriptions, labTests, radOrders, procOrders, billingInfo, history] = await Promise.all([
@@ -1739,8 +1763,18 @@ router.get('/:id', authenticate, async (req, res) => {
             [req.params.id]
           )
         : Promise.resolve({ rows: [] }),
-      allowClinicalOrders
-        ? pool.query('SELECT * FROM radiology_orders WHERE encounter_id = $1 ORDER BY created_at DESC', [req.params.id])
+      allowRadiologyOrders
+        ? pool.query(
+            `SELECT ro.*,
+                    COALESCE(NULLIF(TRIM(COALESCE(tech.first_name,'') || ' ' || COALESCE(tech.last_name,'')), ''), tech.email) AS technician_name,
+                    COALESCE(NULLIF(TRIM(COALESCE(rad.first_name,'') || ' ' || COALESCE(rad.last_name,'')), ''), rad.email) AS radiologist_name,
+                    COALESCE((SELECT COUNT(*)::int FROM radiology_images ri WHERE ri.radiology_order_id = ro.id), 0) AS image_count
+             FROM radiology_orders ro
+             LEFT JOIN users tech ON tech.id = ro.technician_id
+             LEFT JOIN users rad ON rad.id = ro.radiologist_id
+             WHERE ro.encounter_id = $1 ORDER BY ro.created_at DESC`,
+            [req.params.id]
+          )
         : Promise.resolve({ rows: [] }),
       allowClinicalOrders
         ? pool.query('SELECT * FROM procedure_orders WHERE encounter_id = $1 ORDER BY created_at DESC', [req.params.id])

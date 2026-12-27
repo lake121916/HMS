@@ -4,12 +4,20 @@ class LabTestModel {
   static async findAll({ patientId, doctorId, status, role, userId }) {
     let query = `
       SELECT lt.*, p.first_name||' '||p.last_name AS patient_name,
+        'PAT-' || p.id AS patient_mrn,
+        p.gender AS patient_gender,
+        p.date_of_birth AS patient_dob,
+        p.phone AS patient_phone,
         d.first_name||' '||d.last_name AS doctor_name,
-        lr.results, lr.reference_range, lr.is_abnormal, lr.result_date, lr.notes AS result_notes
+        lr.results, lr.reference_range, lr.is_abnormal, lr.result_date, lr.notes AS result_notes,
+        u_tech.first_name||' '||u_tech.last_name AS technician_name
       FROM lab_tests lt
       JOIN patients p ON lt.patient_id = p.id
       LEFT JOIN doctors d ON lt.doctor_id = d.id
-      LEFT JOIN lab_results lr ON lr.lab_test_id = lt.id
+      LEFT JOIN lab_results lr ON lr.id = (
+        SELECT id FROM lab_results WHERE lab_test_id = lt.id ORDER BY result_date DESC, id DESC LIMIT 1
+      )
+      LEFT JOIN users u_tech ON lr.technician_id = u_tech.id
       WHERE 1=1
     `;
     const params = [];
@@ -64,13 +72,35 @@ class LabTestModel {
     return result.rows[0];
   }
 
-  static async addResult({ labTestId, technicianId, results, referenceRange, isAbnormal, notes }) {
-    const resResult = await pool.query(
-      `INSERT INTO lab_results (lab_test_id, technician_id, results, reference_range, is_abnormal, notes)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [labTestId, technicianId, results, referenceRange || null, isAbnormal || false, notes || null]
+  static async addResult({ labTestId, technicianId, results, referenceRange, isAbnormal, notes, action = 'submit' }) {
+    const isDraft = action === 'draft';
+    const existingRes = await pool.query(
+      'SELECT id FROM lab_results WHERE lab_test_id = $1 ORDER BY result_date DESC, id DESC LIMIT 1',
+      [labTestId]
     );
-    await pool.query(`UPDATE lab_tests SET status='completed', workflow_status='ready', updated_at=NOW() WHERE id=$1`, [labTestId]);
+
+    let resResult;
+    if (existingRes.rows.length > 0) {
+      resResult = await pool.query(
+        `UPDATE lab_results
+         SET technician_id=$1, results=$2, reference_range=$3, is_abnormal=$4, notes=$5, result_date=NOW(), updated_at=NOW()
+         WHERE id=$6 RETURNING *`,
+        [technicianId, results, referenceRange || null, isAbnormal || false, notes || null, existingRes.rows[0].id]
+      );
+    } else {
+      resResult = await pool.query(
+        `INSERT INTO lab_results (lab_test_id, technician_id, results, reference_range, is_abnormal, notes)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+        [labTestId, technicianId, results, referenceRange || null, isAbnormal || false, notes || null]
+      );
+    }
+
+    const nextStatus = isDraft ? 'in_progress' : 'completed';
+    const nextWorkflowStatus = isDraft ? 'in_progress' : 'ready';
+    await pool.query(
+      `UPDATE lab_tests SET status=$1, workflow_status=$2, updated_at=NOW() WHERE id=$3`,
+      [nextStatus, nextWorkflowStatus, labTestId]
+    );
     return resResult.rows[0];
   }
 }

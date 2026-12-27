@@ -5,15 +5,20 @@
 
 export const ROLE_DASHBOARD_ROUTES: Record<string, string> = {
   super_admin: '/dashboard',
+  admin: '/dashboard',
   hospital_manager: '/dashboard',
+  finance_officer: '/finance-reports',
   opd_coordinator: '/opd-dashboard',
+  opd_manager: '/opd-dashboard',
   doctor: '/doctor',
   nurse: '/nurse',
+  admission_officer: '/admissions',
+  ward_nurse: '/beds',
   receptionist: '/reception',
   lab_technician: '/lab-dashboard',
+  radiology_technician: '/radiology-technician',
   pharmacist: '/pharmacy',
   cashier: '/cashier',
-  patient: '/patient-portal',
 };
 
 export function getDashboardRouteForRole(role?: string | null): string {

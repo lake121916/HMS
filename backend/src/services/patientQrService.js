@@ -16,9 +16,12 @@ const hashToken = (token) => crypto.createHash('sha256').update(token).digest('h
 
 const formatMrn = (patientId) => `PAT-${String(patientId).padStart(4, '0')}`;
 
-const formatTemporaryMrn = (counter) => {
-  const year = new Date().getFullYear();
+const formatTemporaryMrn = (counter, year = new Date().getFullYear()) => {
   return `TEMP-${year}-${String(counter).padStart(5, '0')}`;
+};
+
+const formatUnidentifiedTemporaryId = (counter) => {
+  return `UNIDENTIFIED-${String(counter).padStart(3, '0')}`;
 };
 
 /**
@@ -747,12 +750,13 @@ const registerEmergencyUnidentifiedPatient = async (client, {
   const patientRes = await client.query(
     `INSERT INTO patients (
       first_name, last_name, gender, blood_type, allergies,
-      is_unidentified, temporary_mrn, created_at, updated_at
+      is_unidentified, temporary_mrn, estimated_age, registration_incomplete,
+      created_at, updated_at
     ) VALUES (
       'Unidentified', 'Emergency Patient', $1, 'Unknown', 'Unknown (Emergency Trauma)',
-      true, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      true, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
     ) RETURNING *`,
-    [gender, tempMrn]
+    [gender || 'unknown', tempMrn, estimatedAge ? parseInt(estimatedAge, 10) : null]
   );
   const patient = patientRes.rows[0];
 
@@ -769,16 +773,16 @@ const registerEmergencyUnidentifiedPatient = async (client, {
   );
   const identity = identRes.rows[0];
 
-  // 4. Create emergency encounter
+  // 4. Create emergency encounter (only valid patient_encounters columns)
   const year = new Date().getFullYear();
   const encNum = `ENC-${year}-EM${String(patient.id).padStart(4, '0')}`;
   const encRes = await client.query(
     `INSERT INTO patient_encounters (
-      patient_id, encounter_number, encounter_type, status, priority,
-      department_id, chief_complaint, created_at, updated_at
-    ) VALUES ($1, $2, 'emergency', 'in_triage', 'emergency', $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      patient_id, encounter_number, encounter_type, status,
+      intake_pathway, billing_status, created_by, created_at, updated_at
+    ) VALUES ($1, $2, 'emergency', 'waiting_for_triage', 'emergency', 'deferred', $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
     RETURNING *`,
-    [patient.id, encNum, departmentId, conditionDescription]
+    [patient.id, encNum, actorUserId]
   );
   const encounter = encRes.rows[0];
 
@@ -790,7 +794,7 @@ const registerEmergencyUnidentifiedPatient = async (client, {
     action: 'issued',
     department: 'Emergency',
     outcome: 'emergency_issued',
-    rejectionReason: `Emergency Unidentified: ${tempMrn}`,
+    rejectionReason: `Emergency Unidentified: ${tempMrn} (Dept #${departmentId}) — ${conditionDescription}`,
     req
   });
 
@@ -805,6 +809,270 @@ const registerEmergencyUnidentifiedPatient = async (client, {
   };
 };
 
+/**
+ * Generate sequential UNIDENTIFIED-001 style temporary emergency ID atomically
+ */
+const generateNextUnidentifiedId = async (client) => {
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('emergency_unidentified_id_gen'))`);
+  const maxRes = await client.query(
+    `SELECT COALESCE(
+       MAX(CAST(NULLIF(REGEXP_REPLACE(temporary_mrn, '^UNIDENTIFIED-', ''), '') AS INTEGER)),
+       0
+     ) AS max_num
+     FROM patients
+     WHERE temporary_mrn ~ '^UNIDENTIFIED-[0-9]+$'`
+  );
+  let nextNum = (parseInt(maxRes.rows[0]?.max_num || '0', 10) || 0) + 1;
+  try {
+    const seqRes = await client.query(`SELECT nextval('emergency_unidentified_seq') AS seq_val`);
+    const seqVal = parseInt(seqRes.rows[0]?.seq_val || '0', 10) || 0;
+    if (seqVal >= nextNum) {
+      nextNum = seqVal;
+    } else {
+      await client.query(`SELECT setval('emergency_unidentified_seq', $1, true)`, [nextNum]);
+    }
+  } catch {
+    // Sequence optional in mocked or minimal environments
+  }
+  return formatUnidentifiedTemporaryId(nextNum);
+};
+
+/**
+ * Link / merge an emergency temporary patient record into a permanent patient record
+ * without creating duplicate encounters or losing clinical/billing/audit history.
+ */
+const linkTemporaryPatientToPermanent = async (client, {
+  tempPatientId,
+  permanentPatientId,
+  actorUserId,
+  reason = 'Identity confirmed after emergency stabilization',
+  mergeMissingFields = true,
+  req = null
+}) => {
+  if (tempPatientId === permanentPatientId) {
+    const err = new Error('Temporary patient and permanent patient cannot be the same record');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const locked = await client.query(
+    `SELECT * FROM patients WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE`,
+    [[tempPatientId, permanentPatientId]]
+  );
+  const tempPatient = locked.rows.find((r) => Number(r.id) === Number(tempPatientId));
+  const permanentPatient = locked.rows.find((r) => Number(r.id) === Number(permanentPatientId));
+
+  if (!tempPatient) {
+    const err = new Error('Temporary emergency patient record not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (!permanentPatient) {
+    const err = new Error('Target permanent patient record not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (tempPatient.status === 'merged' || tempPatient.linked_patient_id) {
+    const err = new Error(
+      `Temporary record is already linked to permanent patient ${formatMrn(tempPatient.linked_patient_id || tempPatient.id)}`
+    );
+    err.statusCode = 409;
+    err.code = 'ALREADY_LINKED';
+    throw err;
+  }
+  if (permanentPatient.status === 'merged' || permanentPatient.linked_patient_id) {
+    const err = new Error('Target permanent patient record is already merged into another profile');
+    err.statusCode = 409;
+    throw err;
+  }
+  if (!tempPatient.is_unidentified && !tempPatient.temporary_mrn && !tempPatient.registration_incomplete) {
+    const err = new Error('Source record is neither an unidentified temporary record nor an incomplete emergency intake');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Reassign core encounter, triage, vitals, clinical, billing, and alert records
+  const coreTables = [
+    'patient_encounters',
+    'triage_assessments',
+    'vitals',
+    'diagnoses',
+    'doctor_consultations',
+    'consultation_addenda',
+    'prescriptions',
+    'lab_tests',
+    'radiology_orders',
+    'radiology_images',
+    'procedure_orders',
+    'admissions',
+    'invoices',
+    'invoice_items',
+    'payment_requests',
+    'billing_events',
+    'emergency_alerts',
+    'encounter_assignments',
+    'opd_assignment_history',
+    'opd_queues',
+    'opd_referrals',
+    'patient_identity_verifications',
+    'patient_wristband_logs',
+    'medical_certificates',
+    'clinical_handovers',
+    'clinical_audit_events',
+    'notifications',
+    'notification_queue',
+    'patient_qr_audit_logs'
+  ];
+
+  const transferredRecords = {};
+  for (const table of coreTables) {
+    await client.query(`SAVEPOINT sp_merge_${table}`);
+    try {
+      const upd = await client.query(
+        `UPDATE ${table} SET patient_id = $1 WHERE patient_id = $2`,
+        [permanentPatientId, tempPatientId]
+      );
+      if (upd.rowCount > 0) {
+        transferredRecords[table] = upd.rowCount;
+      }
+      await client.query(`RELEASE SAVEPOINT sp_merge_${table}`);
+    } catch (tableErr) {
+      await client.query(`ROLLBACK TO SAVEPOINT sp_merge_${table}`);
+      // Ignore only missing table/constraint edge cases for auxiliary logs
+      if (tableErr.code !== '42P01' && tableErr.code !== '42703') {
+        throw tableErr;
+      }
+    }
+  }
+
+  // Optional auxiliary tables with unique or non-standard columns
+  await client.query('SAVEPOINT sp_merge_mismatch');
+  try {
+    const mm = await client.query(
+      'UPDATE patient_qr_mismatch_reports SET scanned_patient_id = $1 WHERE scanned_patient_id = $2',
+      [permanentPatientId, tempPatientId]
+    );
+    if (mm.rowCount > 0) transferredRecords.patient_qr_mismatch_reports = mm.rowCount;
+    await client.query('RELEASE SAVEPOINT sp_merge_mismatch');
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT sp_merge_mismatch');
+  }
+
+  await client.query('SAVEPOINT sp_merge_allergies');
+  try {
+    const al = await client.query(
+      `UPDATE patient_allergies SET patient_id = $1 WHERE patient_id = $2`,
+      [permanentPatientId, tempPatientId]
+    );
+    if (al.rowCount > 0) transferredRecords.patient_allergies = al.rowCount;
+    await client.query('RELEASE SAVEPOINT sp_merge_allergies');
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT sp_merge_allergies');
+  }
+
+  // Backfill any missing non-placeholder metadata onto permanent record if requested
+  if (mergeMissingFields) {
+    const patchFields = [];
+    const patchVals = [permanentPatientId];
+    const isRealText = (v) => v && !['Unknown', 'Unknown (Emergency Trauma)', 'Unidentified', 'Emergency Patient'].includes(String(v).trim());
+
+    if (!permanentPatient.blood_type && isRealText(tempPatient.blood_type)) {
+      patchVals.push(tempPatient.blood_type);
+      patchFields.push(`blood_type = $${patchVals.length}`);
+    }
+    if (!permanentPatient.allergies && isRealText(tempPatient.allergies)) {
+      patchVals.push(tempPatient.allergies);
+      patchFields.push(`allergies = $${patchVals.length}`);
+    }
+    if (!permanentPatient.emergency_contact_name && tempPatient.emergency_contact_name) {
+      patchVals.push(tempPatient.emergency_contact_name);
+      patchFields.push(`emergency_contact_name = $${patchVals.length}`);
+    }
+    if (!permanentPatient.emergency_contact_phone && tempPatient.emergency_contact_phone) {
+      patchVals.push(tempPatient.emergency_contact_phone);
+      patchFields.push(`emergency_contact_phone = $${patchVals.length}`);
+    }
+    if (patchFields.length > 0) {
+      await client.query(
+        `UPDATE patients SET ${patchFields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        patchVals
+      );
+    }
+  }
+
+  // Revoke temporary wristband QR identity & ensure permanent QR identity is active
+  await client.query(
+    `UPDATE patient_qr_identities
+     SET status = 'revoked',
+         is_active = false,
+         revoked_by = $2,
+         revoked_at = CURRENT_TIMESTAMP,
+         revocation_reason = $3,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE patient_id = $1 AND status = 'active'`,
+    [tempPatientId, actorUserId, `Linked temporary ${tempPatient.temporary_mrn || tempPatientId} to ${formatMrn(permanentPatientId)}`]
+  );
+
+  const permanentQr = await ensurePatientQrIdentity(client, {
+    patientId: permanentPatientId,
+    actorUserId,
+    req
+  });
+
+  // Preserve tempPatient record with merged status and immutable link reference
+  await client.query(
+    `UPDATE patients
+     SET status = 'merged',
+         linked_patient_id = $2,
+         linked_at = CURRENT_TIMESTAMP,
+         linked_by = $3,
+         registration_incomplete = false,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1`,
+    [tempPatientId, permanentPatientId, actorUserId]
+  );
+
+  const linkRes = await client.query(
+    `INSERT INTO patient_identity_links (
+      temp_patient_id, permanent_patient_id, temporary_mrn, linked_by, reason, transferred_records
+    ) VALUES ($1, $2, $3, $4, $5, $6)
+    RETURNING *`,
+    [
+      tempPatientId,
+      permanentPatientId,
+      tempPatient.temporary_mrn || null,
+      actorUserId,
+      reason,
+      JSON.stringify(transferredRecords)
+    ]
+  );
+
+  await logQrAction(client, {
+    patientId: permanentPatientId,
+    identityId: permanentQr.id,
+    actorUserId,
+    action: 'identity_linked',
+    department: req?.user?.role || 'Reception',
+    outcome: 'linked',
+    rejectionReason: `Linked ${tempPatient.temporary_mrn || 'temp #' + tempPatientId} -> ${formatMrn(permanentPatientId)}`,
+    req
+  });
+
+  const refreshedPerm = await client.query('SELECT * FROM patients WHERE id = $1', [permanentPatientId]);
+
+  return {
+    link: linkRes.rows[0],
+    tempPatientId,
+    temporaryMrn: tempPatient.temporary_mrn || null,
+    permanentPatient: {
+      ...refreshedPerm.rows[0],
+      mrn: formatMrn(permanentPatientId)
+    },
+    transferredRecords,
+    qr: permanentQr
+  };
+};
+
 module.exports = {
   QR_PREFIX_V1,
   QR_PREFIX_LEGACY,
@@ -812,6 +1080,7 @@ module.exports = {
   hashToken,
   formatMrn,
   formatTemporaryMrn,
+  formatUnidentifiedTemporaryId,
   buildQrDataUrl,
   ensurePatientQrIdentity,
   revokePatientQrIdentity,
@@ -823,5 +1092,7 @@ module.exports = {
   getQrAuditStats,
   getQrAuditEvents,
   registerEmergencyUnidentifiedPatient,
+  generateNextUnidentifiedId,
+  linkTemporaryPatientToPermanent,
   logQrAction
 };

@@ -10,10 +10,10 @@
   "categories": ["medical", "health", "productivity"],
   "icons": [
     {
-      "src": "/vite.svg",
+      "src": "/images/hospital-emblem.jpg",
       "sizes": "192x192 512x512",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/jpeg",
+      "purpose": "any"
     }
   ]
 }

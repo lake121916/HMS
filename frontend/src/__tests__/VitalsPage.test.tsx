@@ -159,7 +159,7 @@ describe('VitalsPage (Nurse Vital Signs & Triage Queue UI)', () => {
     );
 
     expect(screen.getByText('Patient Vitals & Clinical Measurements')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /scan qr/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /scan qr/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /refresh/i })).toBeInTheDocument();
 
     await waitFor(() => {

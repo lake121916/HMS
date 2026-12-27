@@ -685,4 +685,80 @@ router.put(
   }
 );
 
+// ── 9. GET /api/documents/radiology-report/:id/pdf ────────────────────────────
+router.get(
+  '/radiology-report/:id/pdf',
+  authenticate,
+  authorize('doctor', 'radiology_technician', 'nurse', 'admin', 'super_admin', 'hospital_manager', 'patient'),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      const radRes = await pool.query(
+        `SELECT ro.*,
+                p.id AS patient_id, p.first_name, p.last_name, p.date_of_birth, p.gender, p.phone, p.blood_type, p.user_id AS patient_user_id,
+                doc.first_name AS doc_first, doc.last_name AS doc_last,
+                COALESCE(NULLIF(TRIM(COALESCE(tech.first_name,'') || ' ' || COALESCE(tech.last_name,'')), ''), tech.email) AS technician_name,
+                COALESCE(NULLIF(TRIM(COALESCE(rad.first_name,'') || ' ' || COALESCE(rad.last_name,'')), ''), rad.email) AS radiologist_name,
+                (SELECT COUNT(*)::int FROM radiology_images ri WHERE ri.radiology_order_id = ro.id) AS image_count
+         FROM radiology_orders ro
+         JOIN patients p ON p.id = ro.patient_id
+         LEFT JOIN doctors doc ON doc.id = ro.doctor_id
+         LEFT JOIN users tech ON tech.id = ro.technician_id
+         LEFT JOIN users rad ON rad.id = ro.radiologist_id
+         WHERE ro.id = $1`,
+        [id]
+      );
+
+      if (!radRes.rows.length) {
+        return res.status(404).json({ success: false, message: 'Radiology report not found' });
+      }
+
+      const rData = radRes.rows[0];
+      if (req.user.role === 'patient' && Number(rData.patient_user_id) !== Number(req.user.id)) {
+        return res.status(403).json({ success: false, message: 'Access denied' });
+      }
+
+      const docNumber = rData.accession_number || `RAD-${new Date(rData.created_at || Date.now()).getFullYear()}-${String(rData.id).padStart(5, '0')}`;
+      const token = await getOrCreateVerificationToken(
+        pool,
+        'radiology_report',
+        rData.id,
+        rData.patient_id,
+        rData.encounter_id,
+        req.user.id,
+        docNumber
+      );
+
+      const pdfBuffer = await pdfService.generateRadiologyReportPdf(
+        {
+          ...rData,
+          accession_number: docNumber,
+          patient: {
+            id: rData.patient_id,
+            first_name: rData.first_name,
+            last_name: rData.last_name,
+            date_of_birth: rData.date_of_birth,
+            gender: rData.gender,
+            phone: rData.phone,
+            blood_type: rData.blood_type
+          },
+          doctor: {
+            first_name: rData.doc_first,
+            last_name: rData.doc_last
+          }
+        },
+        token
+      );
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="RadiologyReport-${docNumber}.pdf"`);
+      res.setHeader('Content-Length', pdfBuffer.length);
+      res.send(pdfBuffer);
+    } catch (err) {
+      console.error('Error generating radiology report PDF:', err);
+      res.status(500).json({ success: false, message: 'Error generating radiology report document' });
+    }
+  }
+);
+
 module.exports = router;

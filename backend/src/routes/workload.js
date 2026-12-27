@@ -78,6 +78,15 @@ router.get('/summary', authenticate, async (req, res) => {
     );
     const admissionsCount = admRes.rows[0]?.count || 0;
 
+    // 7. Radiology pending count for radiology technician
+    let radiologyPending = 0;
+    try {
+      const radRes = await pool.query(
+        `SELECT COUNT(*)::int AS count FROM radiology_orders WHERE status IN ('ordered', 'identity_verified', 'scheduled', 'in_progress', 'images_uploaded')`
+      );
+      radiologyPending = radRes.rows[0]?.count || 0;
+    } catch (_) {}
+
     // 7. Authoritative Duty Status for current staff member
     let dutyStatus = {
       isOnDuty: false,
@@ -148,7 +157,8 @@ router.get('/summary', authenticate, async (req, res) => {
           labPending: labCount,
           pharmacyPending: rxCount,
           cashierPending: cashierCount,
-          activeAdmissions: admissionsCount
+          activeAdmissions: admissionsCount,
+          radiologyPending
         },
         dutyStatus
       }

@@ -26,14 +26,18 @@ export const DEMO_USERS: Record<string, User> = {
   'opd.coordinator@hospital.com': { id: 882, email: 'opd.coordinator@hospital.com', role: 'opd_coordinator', firstName: 'Tigist', lastName: 'Alemu' },
   'doctor@hospital.com': { id: 4, email: 'doctor@hospital.com', role: 'doctor', firstName: 'Dawit', lastName: 'Mekonnen' },
   'nurse@hospital.com': { id: 18, email: 'nurse@hospital.com', role: 'nurse', firstName: 'Selamawit', lastName: 'Tadesse' },
+  'admission@hospital.com': { id: 71, email: 'admission@hospital.com', role: 'admission_officer', firstName: 'Selamawit', lastName: 'Kebede' },
+  'wardnurse@hospital.com': { id: 81, email: 'wardnurse@hospital.com', role: 'ward_nurse', firstName: 'Birtukan', lastName: 'Girma' },
   'nurse@gmail.com': { id: 7, email: 'nurse@gmail.com', role: 'nurse', firstName: 'Nurse', lastName: 'Bethlehem' },
   'reception@hospital.com': { id: 5, email: 'reception@hospital.com', role: 'receptionist', firstName: 'Tigist', lastName: 'Hailu' },
   'receptionist@hospital.com': { id: 40, email: 'receptionist@hospital.com', role: 'receptionist', firstName: 'Tigist', lastName: 'Hailu' },
   'cashier@hospital.com': { id: 3, email: 'cashier@hospital.com', role: 'cashier', firstName: 'Abebe', lastName: 'Kebede' },
   'labtech@hospital.com': { id: 41, email: 'labtech@hospital.com', role: 'lab_technician', firstName: 'Hanna', lastName: 'Tesfaye' },
   'lab@hospital.com': { id: 42, email: 'lab@hospital.com', role: 'lab_technician', firstName: 'Hanna', lastName: 'Tesfaye' },
+  'radtech@hospital.com': { id: 46, email: 'radtech@hospital.com', role: 'radiology_technician', firstName: 'Bereket', lastName: 'Teshome' },
+  'radiology@hospital.com': { id: 993, email: 'radiology@hospital.com', role: 'radiology_technician', firstName: 'Bereket', lastName: 'Teshome' },
+  'radiologytech@hospital.com': { id: 47, email: 'radiologytech@hospital.com', role: 'radiology_technician', firstName: 'Bereket', lastName: 'Teshome' },
   'pharmacist@hospital.com': { id: 43, email: 'pharmacist@hospital.com', role: 'pharmacist', firstName: 'Biniyam', lastName: 'Alemu' },
-  'patient@hospital.com': { id: 45, email: 'patient@hospital.com', role: 'patient', firstName: 'Azanaw', lastName: 'Nega' },
 };
 
 const DEMO_PASSWORD_STORAGE_KEY = 'hms-demo-passwords';
@@ -174,7 +178,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     clearLegacyLocalAuth();
     const token = getAuthToken();
     const parsed = getStoredUser<User>();
-    if (token && parsed) {
+    if (token && parsed && parsed.role !== 'patient') {
       setUser(parsed);
       if (token !== 'demo-token') {
         api.get('/auth/me').then(res => {
@@ -204,14 +208,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const response = await api.post('/auth/login', { email: email.trim(), password });
       const { token, refreshToken, user: userData } = response.data.data;
+      if (userData?.role === 'patient') {
+        throw new Error('Patient login is not supported.');
+      }
       setAuthSession(token, refreshToken, userData);
       setUser(userData);
       return userData;
     } catch (error: any) {
-      // Only fall back to offline demo auth when backend is unreachable or returned 5xx.
-      // Never mask real backend 401/403/423/429 responses with demo credentials.
+      // Only fall back to offline demo auth when backend is genuinely unreachable (network error or gateway 502/503/504/proxy failure without Express JSON).
+      // Never mask real backend responses (401/403/423/429 or Express 500 JSON errors such as DB connection errors) with offline demo credentials.
       const status = error?.response?.status;
-      if (status && status < 500) {
+      const hasBackendJsonError = Boolean(error?.response?.data && typeof error.response.data === 'object' && 'success' in error.response.data);
+      if ((status && status < 500) || hasBackendJsonError) {
         throw error;
       }
       const demoUser = attemptDemoLogin(email, password);
@@ -229,7 +237,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthSession(token, refreshToken, userData);
       setUser(userData);
       return userData;
-    } catch (err) {
+    } catch (err: any) {
+      const hasBackendJsonError = Boolean(err?.response?.data && typeof err.response.data === 'object' && 'success' in err.response.data);
+      if (hasBackendJsonError) {
+        throw err;
+      }
       const targetUser = Object.values(DEMO_USERS).find(u => u.role === role);
       if (targetUser) {
         setAuthSession('demo-token', 'demo-refresh-token', targetUser);

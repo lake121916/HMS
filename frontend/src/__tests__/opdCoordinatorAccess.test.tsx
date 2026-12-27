@@ -21,12 +21,14 @@ vi.mock('../contexts/AuthContext', async (importOriginal) => {
 });
 
 describe('OPD Coordinator Login Quick Access & Routing', () => {
-  it('maps opd_coordinator role to /opd-dashboard and configures demo user', () => {
+  it('maps opd_coordinator role to /opd-dashboard and configures demo user without patient portal', () => {
     expect(ROLE_DASHBOARD_ROUTES.opd_coordinator).toBe('/opd-dashboard');
+    expect(ROLE_DASHBOARD_ROUTES.patient).toBeUndefined();
     expect(DEMO_USERS['opd.coordinator@hospital.com']?.role).toBe('opd_coordinator');
+    expect(DEMO_USERS['patient@hospital.com']).toBeUndefined();
   });
 
-  it('renders OPD Coordinator Quick Role Access button on LoginPage when modal is opened', () => {
+  it('renders OPD Coordinator Quick Role Access button and excludes Patient Portal on LoginPage when modal is opened', () => {
     render(
       <LanguageProvider>
         <MemoryRouter>
@@ -36,5 +38,6 @@ describe('OPD Coordinator Login Quick Access & Routing', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /Login with QR Code/i }));
     expect(screen.getByText('OPD Coordinator')).toBeInTheDocument();
+    expect(screen.queryByText(/Patient Portal/i)).not.toBeInTheDocument();
   });
 });

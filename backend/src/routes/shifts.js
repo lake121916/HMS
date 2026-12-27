@@ -54,7 +54,7 @@ router.get('/staff', authenticate, async (req, res) => {
           INITCAP(REPLACE(u.role, '_', ' '))
         ) AS designation
       FROM users u
-      WHERE u.role IN ('doctor', 'nurse', 'lab_technician', 'pharmacist')
+      WHERE u.role IN ('doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist')
         AND u.is_active = true
     `;
     const params = [];

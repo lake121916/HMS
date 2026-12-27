@@ -5,8 +5,8 @@ const { sendSuccess, sendError, handleAsync } = require('../utils/response');
 const { writeAuditLog } = require('../utils/auditLogger');
 
 const ACTOR_ROLES = [
-  'super_admin', 'admin', 'receptionist', 'doctor', 'nurse',
-  'lab_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator', 'patient'
+  'super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'admission_officer', 'ward_nurse',
+  'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'
 ];
 
 const getImageMimeType = (buffer) => {
@@ -35,50 +35,6 @@ const generateTokens = (user) => {
   );
   return { token, refreshToken };
 };
-
-// ── Patient self-registration (public) ──────────────────────────────────────
-const registerPatient = handleAsync(async (req, res) => {
-  const { firstName, lastName, email, password, phone, dateOfBirth, gender, address, bloodType } = req.body;
-
-  // Check if email already taken
-  const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase().trim()]);
-  if (existing.rows.length > 0) {
-    return sendError(res, 'An account with this email already exists', 409);
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    // Create user account
-    const userRes = await client.query(
-      `INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'patient') RETURNING id, email, role`,
-      [email.toLowerCase().trim(), hashedPassword]
-    );
-    const user = userRes.rows[0];
-
-    // Create patient profile
-    await client.query(
-      `INSERT INTO patients (user_id, first_name, last_name, email, phone, date_of_birth, gender, address, blood_type)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [user.id, firstName, lastName, email.toLowerCase().trim(), phone, dateOfBirth, gender, address || null, bloodType || null]
-    );
-
-    await client.query('COMMIT');
-
-    const { token, refreshToken } = generateTokens(user);
-    const userData = { id: user.id, email: user.email, role: 'patient', firstName, lastName };
-
-    sendSuccess(res, { token, refreshToken, user: userData }, 'Registration successful. Welcome!', 201);
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
-});
 
 // ── Admin creates a staff account ────────────────────────────────────────────
 const createStaff = handleAsync(async (req, res) => {
@@ -146,6 +102,10 @@ const login = handleAsync(async (req, res) => {
 
   const user = result.rows[0];
 
+  if (user.role === 'patient') {
+    return sendError(res, 'Patient portal login is disabled. Please contact hospital reception for appointments and records.', 403);
+  }
+
   if (!user.is_active) {
     return sendError(res, 'Your account has been deactivated. Please contact the administrator.', 401);
   }
@@ -187,7 +147,7 @@ const login = handleAsync(async (req, res) => {
   let lastName = user.last_name || null;
   if (!firstName) {
     try {
-      const roleTableMap = { doctor: 'doctors', nurse: 'nurses', patient: 'patients' };
+      const roleTableMap = { doctor: 'doctors', nurse: 'nurses' };
       const profileTable = roleTableMap[user.role];
       if (profileTable) {
         const profileRes = await pool.query(
@@ -285,7 +245,10 @@ const refreshToken = handleAsync(async (req, res) => {
   if (!refreshToken) return sendError(res, 'Refresh token is required', 400);
 
   try {
-    const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
+    const decoded = jwt.verify(
+      refreshToken,
+      process.env.JWT_REFRESH_SECRET || 'hms_refresh_secret_alem_ketema_enat_2024_change_in_production'
+    );
     const result = await pool.query('SELECT * FROM users WHERE id = $1', [decoded.id]);
     if (!result.rows.length) return sendError(res, 'User not found', 404);
     const tokens = generateTokens(result.rows[0]);
@@ -328,7 +291,7 @@ const changePassword = handleAsync(async (req, res) => {
 // ── Change role (super_admin only) ───────────────────────────────────────────
 const changeRole = handleAsync(async (req, res) => {
   const { role } = req.body;
-  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'lab_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator', 'patient'];
+  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'admission_officer', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
   if (!validRoles.includes(role)) return sendError(res, 'Invalid role', 400);
   await pool.query('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [role, req.params.userId]);
   sendSuccess(res, null, 'Role updated successfully');
@@ -378,8 +341,8 @@ const toggleActive = handleAsync(async (req, res) => {
 const demoSwitch = handleAsync(async (req, res) => {
   const { role } = req.body;
   const validRoles = [
-    'super_admin', 'admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse',
-    'receptionist', 'cashier', 'lab_technician', 'pharmacist', 'patient'
+    'super_admin', 'admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse', 'admission_officer', 'ward_nurse',
+    'receptionist', 'cashier', 'lab_technician', 'radiology_technician', 'pharmacist'
   ];
 
   if (!role || !validRoles.includes(role)) {
@@ -393,11 +356,13 @@ const demoSwitch = handleAsync(async (req, res) => {
     opd_coordinator: 'opd.coordinator@hospital.com',
     doctor: 'doctor@hospital.com',
     nurse: 'nurse@hospital.com',
+    admission_officer: 'admission@hospital.com',
+    ward_nurse: 'wardnurse@hospital.com',
     receptionist: 'receptionist@hospital.com',
     cashier: 'cashier@hospital.com',
     lab_technician: 'lab@hospital.com',
+    radiology_technician: 'radiology@hospital.com',
     pharmacist: 'pharmacist@hospital.com',
-    patient: 'patient@hospital.com'
   };
 
   const primaryEmail = roleEmailMap[role];
@@ -418,7 +383,7 @@ const demoSwitch = handleAsync(async (req, res) => {
   let lastName = user.last_name || null;
   if (!firstName) {
     try {
-      const roleTableMap = { doctor: 'doctors', nurse: 'nurses', patient: 'patients' };
+      const roleTableMap = { doctor: 'doctors', nurse: 'nurses' };
       const profileTable = roleTableMap[user.role];
       if (profileTable) {
         const profileRes = await pool.query(
@@ -498,9 +463,9 @@ const getMe = handleAsync(async (req, res) => {
     cashier: 'Finance & Cashiering',
     pharmacist: 'Hospital Pharmacy',
     lab_technician: 'Diagnostic Laboratory',
+    radiology_technician: 'Radiology & Diagnostic Imaging',
     doctor: 'Clinical Medicine',
     nurse: 'Nursing & Triage',
-    patient: 'Patient Portal',
   };
 
   const firstName = u.resolved_first_name || '';
@@ -513,9 +478,7 @@ const getMe = handleAsync(async (req, res) => {
       fullName,
       firstName,
       lastName,
-      employeeId: u.role === 'patient'
-        ? `PAT-${String(u.id).padStart(4, '0')}`
-        : `EMP-${String(u.id).padStart(4, '0')}`,
+      employeeId: `EMP-${String(u.id).padStart(4, '0')}`,
       username: u.email.split('@')[0],
       email: u.email,
       phone: u.resolved_phone || 'Not provided',
@@ -530,7 +493,6 @@ const getMe = handleAsync(async (req, res) => {
 });
 
 module.exports = {
-  registerPatient,
   createStaff,
   login,
   logout,

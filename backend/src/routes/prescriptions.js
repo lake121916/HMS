@@ -6,7 +6,6 @@ const validate = require('../middleware/validation');
 const { authenticate, authorize } = require('../middleware/auth');
 const allergySafetyService = require('../services/allergySafetyService');
 const notificationService = require('../services/notificationService');
-const billingService = require('../services/billingService');
 const dispensingService = require('../services/dispensingService');
 const socketService = require('../services/socketService');
 
@@ -439,24 +438,6 @@ router.post('/', authenticate, authorize('doctor', 'super_admin', 'admin'), pres
       ]);
     }
 
-    // 4. Auto-billing integration
-    const { alreadyExisted, invoice } = await billingService.billPrescription({
-      prescriptionId: prescription.id,
-      patientId: patient_id,
-      encounterId: encounter_id || null,
-      doctorId,
-      medicationName: medication_name,
-      quantity: parseInt(quantity, 10) || 1,
-      createdBy: req.user.id
-    }).catch(e => {
-      console.error('Prescription billing error:', e.message);
-      return { alreadyExisted: false, invoice: null };
-    });
-
-    if (invoice?.id) {
-      await pool.query('UPDATE prescriptions SET invoice_id = $1 WHERE id = $2', [invoice.id, prescription.id]);
-    }
-
     // Update encounter status
     if (encounter_id) {
       await pool.query(
@@ -466,7 +447,7 @@ router.post('/', authenticate, authorize('doctor', 'super_admin', 'admin'), pres
       );
     }
 
-    // Realtime & persistent notifications to Pharmacy + Cashier
+    // Realtime & persistent notifications to Pharmacy
     try {
       const pat = await notificationService.resolvePatientSummary(patient_id);
       const qtyNum = parseInt(quantity, 10) || 1;
@@ -487,25 +468,13 @@ router.post('/', authenticate, authorize('doctor', 'super_admin', 'admin'), pres
         metadata: { prescription_id: prescription.id, medication_name },
         excludeUserId: req.user.id
       });
-
-      if (invoice && !alreadyExisted) {
-        await notificationService.notifyRoles({
-          roles: ['cashier'],
-          patientId: patient_id,
-          type: 'payment',
-          title: 'Prescription Billed',
-          message: `Prescription "${medication_name}" for ${pat.name} added to pending invoice.`,
-          metadata: { prescription_id: prescription.id, invoice_id: invoice.id },
-          excludeUserId: req.user.id
-        });
-      }
     } catch (sockErr) {
       console.warn('Pharmacy socket notification warning:', sockErr.message);
     }
 
     res.status(201).json({
       success: true,
-      data: { prescription, invoiceBilled: !alreadyExisted, invoice, allergyOverridden: allergyCheck.hasConflict }
+      data: { prescription, allergyOverridden: allergyCheck.hasConflict }
     });
   } catch (err) {
     console.error('Prescription creation error:', err);

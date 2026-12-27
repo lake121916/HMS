@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   Banknote, Users, FileText, Clock, CreditCard, Smartphone,
   Building2, Shield, RefreshCw, Search, Filter, Printer,
-  TrendingUp, CheckCircle2, AlertTriangle, Lock, Unlock, ShieldCheck, QrCode, X, Wallet
+  TrendingUp, CheckCircle2, AlertTriangle, Lock, Unlock, ShieldCheck, X, Wallet
 } from 'lucide-react';
 import RoleDashboardCharts from '../components/dashboard/RoleDashboardCharts';
 import { StatisticCard, StatusToast } from '../components/common/PremiumUI';
@@ -15,7 +15,6 @@ import ReceiptPreview, { ReceiptData, HospitalConfig } from '../components/cashi
 import ShiftManagementModal from '../components/cashier/ShiftManagementModal';
 import ZReportModal, { ZReportData } from '../components/cashier/ZReportModal';
 import FinanceReconciliationTab from '../components/cashier/FinanceReconciliationTab';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import { TablePagination, useClientPagination } from '../components/common/TablePagination';
 
 interface Invoice {
@@ -91,17 +90,6 @@ const CashierDashboard: React.FC = () => {
   const [currentZReport, setCurrentZReport] = useState<ZReportData | null>(null);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
-
-  const handlePatientScanVerified = (result: any) => {
-    setShowScannerModal(false);
-    const patient = result?.patient;
-    if (!patient) return;
-    const fullName = `${patient.first_name} ${patient.last_name}`;
-    setSearch(fullName);
-    setActiveTab('unpaid');
-    showToast('success', `Identified patient: ${fullName} (${patient.mrn || 'ID #' + patient.id}). Filtering unpaid invoices.`);
-  };
 
   useEffect(() => {
     fetchHospitalConfig();
@@ -362,14 +350,6 @@ const CashierDashboard: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-9 px-3.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl shadow-xs transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
-          >
-            <QrCode className="w-4 h-4" /> Scan Patient QR
-          </button>
-
           <button
             onClick={fetchDashboardData}
             disabled={loading}
@@ -965,15 +945,6 @@ const CashierDashboard: React.FC = () => {
           onClose={() => setShowZReportModal(false)}
           zReport={currentZReport}
           onHandover={handleHandoverSubmit}
-        />
-      )}
-      {/* ── Cashier Patient QR Scanner Modal ── */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          onPatientVerified={handlePatientScanVerified}
-          continueLabel="Filter Patient Invoices"
         />
       )}
     </div>

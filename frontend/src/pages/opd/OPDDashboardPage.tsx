@@ -1,268 +1,565 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
-  Activity, Users, Clock, UserCheck, Stethoscope, Building2,
-  AlertTriangle, CheckCircle2, RefreshCw, ArrowRight, ShieldCheck,
-  UserX, HeartPulse, History
+  Users,
+  CheckCircle2,
+  Clock,
+  Bed,
+  PieChart as PieChartIcon,
+  Zap,
+  ArrowLeftRight,
+  Stethoscope,
+  FileBarChart2,
+  ChevronUp,
+  ChevronDown,
+  Info,
+  ArrowRight,
+  User as UserIcon,
 } from 'lucide-react';
-import { opdApi, formatWaitDuration, formatDateTime, getPriorityBadgeClass, getStageBadgeClass } from './opdApi';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  PieChart,
+  Pie,
+  Cell,
+} from 'recharts';
+import { opdApi } from './opdApi';
 import { useToast } from '../../contexts/ToastContext';
+import { useAuth } from '../../contexts/AuthContext';
+import { getHospitalSocket } from '../../services/socket';
+
+const PRE_VITALS_STATUSES = new Set([
+  'REGISTERED',
+  'WAITING_FOR_TRIAGE',
+  'IN_TRIAGE',
+  'WAITING_FOR_VITALS',
+  'RECORDING_VITALS',
+]);
+
+const DEPT_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899'];
+
+const STATUS_BADGE_MAP: Record<string, { label: string; cls: string }> = {
+  VITALS_COMPLETED: { label: 'Waiting', cls: 'bg-blue-50 text-blue-700 border border-blue-200' },
+  TRIAGE_COMPLETED: { label: 'Waiting', cls: 'bg-blue-50 text-blue-700 border border-blue-200' },
+  WAITING_FOR_OPD_COORDINATOR: { label: 'Waiting', cls: 'bg-blue-50 text-blue-700 border border-blue-200' },
+  DEPARTMENT_ASSIGNED: { label: 'With Doctor', cls: 'bg-amber-50 text-amber-700 border border-amber-200' },
+  DOCTOR_ASSIGNED: { label: 'With Doctor', cls: 'bg-amber-50 text-amber-700 border border-amber-200' },
+  WAITING_FOR_CONSULTATION: { label: 'With Doctor', cls: 'bg-amber-50 text-amber-700 border border-amber-200' },
+  WAITING_FOR_DOCTOR: { label: 'With Doctor', cls: 'bg-amber-50 text-amber-700 border border-amber-200' },
+  IN_CONSULTATION: { label: 'In Consultation', cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200' },
+  COMPLETED: { label: 'Completed', cls: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
+  DISCHARGED: { label: 'Completed', cls: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
+  CANCELLED: { label: 'Cancelled', cls: 'bg-slate-100 text-slate-600 border border-slate-200' },
+};
+
+const getStatusSortRank = (rawStatus?: string | null): number => {
+  const sc = String(rawStatus || '').trim().toUpperCase();
+  if (['WAITING_FOR_OPD_COORDINATOR', 'VITALS_COMPLETED', 'TRIAGE_COMPLETED'].includes(sc)) return 1;
+  if (['DEPARTMENT_ASSIGNED', 'DOCTOR_ASSIGNED', 'WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR'].includes(sc)) return 2;
+  if (['IN_CONSULTATION', 'PENDING_INVESTIGATION', 'SERVICES_ORDERED', 'FOLLOW_UP_REQUIRED', 'REFERRED'].includes(sc)) return 3;
+  return 4;
+};
+
+const formatWaitMinutes = (mins?: number | null): string => {
+  const m = Math.max(0, Number(mins || 0));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+};
 
 const OPDDashboardPage: React.FC = () => {
   const { showToast } = useToast();
-  const [data, setData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const { user } = useAuth();
+  const navigate = useNavigate();
 
-  const loadDashboard = async (silent = false) => {
+  const [dashboardData, setDashboardData] = useState<any>(null);
+  const [recentEncounters, setRecentEncounters] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [trendRange, setTrendRange] = useState<'today' | 'week' | 'month'>('today');
+  const [awaitingCollapsed, setAwaitingCollapsed] = useState(false);
+
+  const loadAll = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
-      else setRefreshing(true);
-      const res = await opdApi.getDashboard();
-      if (res.data?.success) {
-        setData(res.data.data);
+      const [dashRes, smartRes] = await Promise.all([
+        opdApi.getDashboard(),
+        opdApi.getSmartQueue({ page: 1, limit: 50, sort: 'waiting_first' }),
+      ]);
+      if (dashRes.data?.success) {
+        setDashboardData(dashRes.data.data);
       }
+      const raw = smartRes.data?.data?.encounters || [];
+      const filtered = raw.filter(
+        (e: any) => !PRE_VITALS_STATUSES.has(String(e.status_code || e.status || '').toUpperCase())
+      );
+      setRecentEncounters(filtered);
     } catch (err: any) {
-      showToast('error', err?.response?.data?.message || 'Failed to load OPD Dashboard metrics');
+      if (!silent) {
+        showToast('error', err?.response?.data?.message || 'Failed to load OPD Coordinator Dashboard');
+      }
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    loadDashboard();
-    const timer = setInterval(() => loadDashboard(true), 30000);
+    loadAll();
+    const timer = setInterval(() => loadAll(true), 30000);
     return () => clearInterval(timer);
   }, []);
 
-  if (loading) {
-    return (
-      <div className="p-6 space-y-6">
-        <div className="h-24 rounded-2xl bg-card border border-border animate-pulse" />
-        <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-5 gap-4">
-          {Array.from({ length: 10 }).map((_, i) => (
-            <div key={i} className="h-24 rounded-2xl bg-card border border-border animate-pulse" />
-          ))}
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (!user) return;
+    let socket: ReturnType<typeof getHospitalSocket> | null = null;
+    try {
+      socket = getHospitalSocket(user);
+    } catch {
+      return;
+    }
+    if (!socket || typeof socket.on !== 'function') return;
+    const refresh = () => loadAll(true);
+    socket.on('opd-queue-update', refresh);
+    socket.on('patient:assigned', refresh);
+    return () => {
+      socket?.off('opd-queue-update', refresh);
+      socket?.off('patient:assigned', refresh);
+    };
+  }, [user]);
 
-  const s = data?.summary || {};
-  const live = data?.liveQueueOverview || { waitingPatients: [], assignedPatients: [], delayedPatients: [], emergencyAlerts: [] };
-  const docSum = data?.doctorAvailabilitySummary || { available: 0, busy: 0, onLeave: 0, unavailable: 0, doctors: [] };
-  const depts = data?.departmentPerformance || [];
-  const recent = data?.recentActivity || { assignments: [], auditEvents: [] };
+  const s = dashboardData?.summary || {};
+  const totalOpdToday = s.totalPatientsToday ?? recentEncounters.length;
+  const checkedInCount =
+    (s.vitalsCompleted ?? 0) + (s.assignedToDoctors ?? 0) + (s.completedConsultations ?? 0) ||
+    recentEncounters.length;
+  const awaitingAssignmentCount =
+    s.waitingAssignment ??
+    recentEncounters.filter((e) =>
+      ['WAITING_FOR_OPD_COORDINATOR', 'VITALS_COMPLETED', 'TRIAGE_COMPLETED'].includes(
+        String(e.status_code || e.status || '').toUpperCase()
+      )
+    ).length;
+  const inConsultationCount = s.inConsultation ?? 0;
 
-  const kpiCards = [
-    { label: 'Total Patients Today', value: s.totalPatientsToday ?? 0, icon: Users, tone: 'text-blue-600 bg-blue-50 dark:bg-blue-950/50' },
-    { label: 'Waiting Triage', value: s.waitingTriage ?? 0, icon: Clock, tone: 'text-amber-600 bg-amber-50 dark:bg-amber-950/50' },
-    { label: 'In Triage', value: s.inTriage ?? 0, icon: Activity, tone: 'text-orange-600 bg-orange-50 dark:bg-orange-950/50' },
-    { label: 'Waiting Vitals', value: s.waitingVitals ?? 0, icon: HeartPulse, tone: 'text-sky-600 bg-sky-50 dark:bg-sky-950/50' },
-    { label: 'Vitals Completed', value: s.vitalsCompleted ?? 0, icon: ShieldCheck, tone: 'text-teal-600 bg-teal-50 dark:bg-teal-950/50' },
-    { label: 'Waiting Assignment', value: s.waitingAssignment ?? 0, icon: UserCheck, tone: 'text-primary bg-primary/10', highlight: (s.waitingAssignment || 0) > 0 },
-    { label: 'Assigned to Doctors', value: s.assignedToDoctors ?? 0, icon: Stethoscope, tone: 'text-indigo-600 bg-indigo-50 dark:bg-indigo-950/50' },
-    { label: 'Waiting Consultation', value: s.waitingConsultation ?? 0, icon: Clock, tone: 'text-cyan-600 bg-cyan-50 dark:bg-cyan-950/50' },
-    { label: 'In Consultation', value: s.inConsultation ?? 0, icon: Activity, tone: 'text-violet-600 bg-violet-50 dark:bg-violet-950/50' },
-    { label: 'Completed Today', value: s.completedConsultations ?? 0, icon: CheckCircle2, tone: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/50' },
-    { label: 'Follow-up Required', value: s.followUpRequired ?? 0, icon: History, tone: 'text-slate-600 bg-slate-100 dark:bg-slate-800' },
-    { label: 'Emergency Attention', value: s.emergencyPatients ?? 0, icon: AlertTriangle, tone: 'text-red-600 bg-red-50 dark:bg-red-950/50', danger: (s.emergencyPatients || 0) > 0 },
-    { label: 'Available Doctors', value: s.availableDoctors ?? 0, icon: CheckCircle2, tone: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/50' },
-    { label: 'Busy Doctors', value: s.busyDoctors ?? 0, icon: Stethoscope, tone: 'text-amber-600 bg-amber-50 dark:bg-amber-950/50' },
-    { label: 'Unavailable Doctors', value: (s.unavailableDoctors ?? 0) + (s.onLeaveDoctors ?? 0), icon: UserX, tone: 'text-rose-600 bg-rose-50 dark:bg-rose-950/50' },
-  ];
+  const flowTrendData = useMemo(() => {
+    const raw = dashboardData?.patientFlowTrend?.[trendRange] || [];
+    if (raw.length > 0) return raw;
+    return [
+      { label: '8AM', totalVisits: 0, completed: 0 },
+      { label: '10AM', totalVisits: 0, completed: 0 },
+      { label: '12PM', totalVisits: 0, completed: 0 },
+      { label: '2PM', totalVisits: 0, completed: 0 },
+      { label: '4PM', totalVisits: 0, completed: 0 },
+    ];
+  }, [dashboardData, trendRange]);
+
+  const deptLoadData = useMemo(() => {
+    const rows = dashboardData?.departmentPerformance || [];
+    const active = rows
+      .map((d: any) => ({
+        id: d.id,
+        name: d.name,
+        value: Number(d.patient_volume_today || d.waiting_patients || d.active_consultations || 0),
+      }))
+      .filter((d: any) => d.value > 0);
+    const total = active.reduce((sum: number, d: any) => sum + d.value, 0);
+    const list =
+      active.length > 0
+        ? active.slice(0, 5)
+        : rows.slice(0, 4).map((d: any) => ({ id: d.id, name: d.name, value: 0 }));
+    return {
+      total,
+      items: list.map((d: any, idx: number) => ({
+        ...d,
+        color: DEPT_COLORS[idx % DEPT_COLORS.length],
+        pct: total > 0 ? Math.round((d.value / total) * 100) : 0,
+      })),
+    };
+  }, [dashboardData]);
+
+  const awaitingPatients = useMemo(
+    () =>
+      recentEncounters.filter((e) =>
+        ['WAITING_FOR_OPD_COORDINATOR', 'VITALS_COMPLETED', 'TRIAGE_COMPLETED'].includes(
+          String(e.status_code || e.status || '').toUpperCase()
+        )
+      ),
+    [recentEncounters]
+  );
+
+  const visibleRecentRows = useMemo(
+    () =>
+      [...recentEncounters]
+        .sort((a, b) => {
+          const rankDiff = getStatusSortRank(a.status_code || a.status) - getStatusSortRank(b.status_code || b.status);
+          if (rankDiff !== 0) return rankDiff;
+          return new Date(a.arrival_time || a.created_at || 0).getTime() - new Date(b.arrival_time || b.created_at || 0).getTime();
+        })
+        .slice(0, 5),
+    [recentEncounters]
+  );
 
   return (
-    <div className="p-4 sm:p-6 space-y-6">
-      {/* Top Operational Header */}
-      <div className="bg-card border border-border rounded-2xl p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400">
-            <Activity className="w-4 h-4" />
-            OPD Coordinator Command Center
+    <div className="space-y-5">
+      {/* ── Page Header ──────────────────────────────────────────────── */}
+      <div>
+        <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+          OPD Coordinator Dashboard
+        </h1>
+        <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+          Monitor patient flow and manage OPD operations
+        </p>
+      </div>
+
+      {/* ── Row 1: 4 Pastel KPI Cards ────────────────────────────────── */}
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <button
+          type="button"
+          onClick={() => navigate('/opd/smart-queue')}
+          className="text-left rounded-2xl bg-blue-50/90 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900 p-4 shadow-2xs hover:shadow-md transition flex items-center gap-4 cursor-pointer"
+        >
+          <div className="w-12 h-12 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <Users className="w-5 h-5" />
           </div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-foreground mt-1">
-            Outpatient Department Operational Overview
-          </h1>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            Real-time patient flow, post-vitals assignment readiness, department load, and physician availability.
-          </p>
+          <div>
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Total OPD Today</div>
+            <div className="text-2xl font-extrabold text-slate-900 dark:text-white leading-tight">
+              {loading && !dashboardData ? '—' : totalOpdToday}
+            </div>
+            <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+              ↑ Active OPD encounters
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/opd/smart-queue')}
+          className="text-left rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 p-4 shadow-2xs hover:shadow-md transition flex items-center gap-4 cursor-pointer"
+        >
+          <div className="w-12 h-12 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Checked In</div>
+            <div className="text-2xl font-extrabold text-slate-900 dark:text-white leading-tight">
+              {loading && !dashboardData ? '—' : checkedInCount}
+            </div>
+            <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+              ↑ Triage &amp; Vitals completed
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/opd/smart-queue')}
+          className="text-left rounded-2xl bg-sky-50/90 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900 p-4 shadow-2xs hover:shadow-md transition flex items-center gap-4 cursor-pointer"
+        >
+          <div className="w-12 h-12 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <Clock className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Awaiting Assignment</div>
+            <div className="text-2xl font-extrabold text-slate-900 dark:text-white leading-tight">
+              {loading && !dashboardData ? '—' : awaitingAssignmentCount}
+            </div>
+            <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 mt-0.5">
+              Ready for doctor allocation
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/opd/doctor-queues')}
+          className="text-left rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900 p-4 shadow-2xs hover:shadow-md transition flex items-center gap-4 cursor-pointer"
+        >
+          <div className="w-12 h-12 rounded-full bg-amber-500 text-white flex items-center justify-center shadow-sm shrink-0">
+            <Bed className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">In Consultation</div>
+            <div className="text-2xl font-extrabold text-slate-900 dark:text-white leading-tight">
+              {loading && !dashboardData ? '—' : inConsultationCount}
+            </div>
+            <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 mt-0.5">
+              Active doctor visits
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* ── Row 2: Patient Flow Trend | Department Load | Quick Actions ── */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        {/* Patient Flow Trend */}
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-blue-600" />
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">Patient Flow Trend</h2>
+            </div>
+            <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-bold">
+              {[
+                { key: 'today', label: 'Today' },
+                { key: 'week', label: 'This Week' },
+                { key: 'month', label: 'This Month' },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setTrendRange(opt.key as 'today' | 'week' | 'month')}
+                  className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                    trendRange === opt.key
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-center gap-5 text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-2">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-blue-600" /> Total Visits
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Completed
+            </span>
+          </div>
+
+          <div className="h-44 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={flowTrendData} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                <Tooltip
+                  contentStyle={{
+                    borderRadius: '12px',
+                    border: '1px solid #e2e8f0',
+                    fontSize: '12px',
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="totalVisits"
+                  name="Total Visits"
+                  stroke="#2563eb"
+                  strokeWidth={2.5}
+                  dot={{ r: 3.5, fill: '#2563eb' }}
+                  activeDot={{ r: 5 }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="completed"
+                  name="Completed"
+                  stroke="#10b981"
+                  strokeWidth={2.5}
+                  dot={{ r: 3.5, fill: '#10b981' }}
+                  activeDot={{ r: 5 }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Link
-            to="/opd/vitals-completed"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs transition"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            Vitals Completed ({s.vitalsCompleted ?? 0})
-          </Link>
-          <Link
-            to="/opd/assignment"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold shadow-xs transition"
-          >
-            <UserCheck className="w-4 h-4" />
-            Assign Patients ({s.waitingAssignment ?? 0})
-          </Link>
-          <button
-            type="button"
-            onClick={() => loadDashboard(true)}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-border bg-background hover:bg-muted text-xs font-semibold text-foreground transition cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
+        {/* Department Load */}
+        <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col">
+          <div className="flex items-center gap-2 mb-3">
+            <PieChartIcon className="w-4 h-4 text-blue-600" />
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">Department Load</h2>
+          </div>
+
+          <div className="flex-1 grid grid-cols-12 gap-2 items-center">
+            <div className="col-span-6 h-40 relative flex items-center justify-center">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={
+                      deptLoadData.total > 0
+                        ? deptLoadData.items
+                        : [{ name: 'No active load', value: 1, color: '#e2e8f0' }]
+                    }
+                    dataKey="value"
+                    nameKey="name"
+                    innerRadius={38}
+                    outerRadius={60}
+                    paddingAngle={deptLoadData.total > 0 ? 2 : 0}
+                  >
+                    {(deptLoadData.total > 0
+                      ? deptLoadData.items
+                      : [{ color: '#e2e8f0' }]
+                    ).map((entry: any, index: number) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} stroke="none" />
+                    ))}
+                  </Pie>
+                  {deptLoadData.total > 0 && <Tooltip />}
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white leading-none">
+                  {deptLoadData.total}
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500 mt-0.5">Total</span>
+              </div>
+            </div>
+
+            <div className="col-span-6 space-y-2 text-xs">
+              {deptLoadData.items.length === 0 ? (
+                <p className="text-slate-400">No departments configured.</p>
+              ) : (
+                deptLoadData.items.map((dept: any) => (
+                  <div key={dept.id} className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: dept.color }}
+                      />
+                      <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        {dept.name}
+                      </span>
+                    </span>
+                    <span className="font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap text-[11px]">
+                      {dept.value} ({dept.pct}%)
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Actions */}
+        <div className="lg:col-span-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden flex flex-col">
+          <div className="px-4 py-3 bg-blue-700 text-white flex items-center gap-2">
+            <Zap className="w-4 h-4" />
+            <h2 className="text-sm font-extrabold">Quick Actions</h2>
+          </div>
+
+          <div className="p-3 grid grid-cols-2 gap-2.5 flex-1">
+            {[
+              {
+                label: 'Manage Patient Queue',
+                icon: Users,
+                to: '/opd/smart-queue',
+              },
+              {
+                label: 'Patient Transfers',
+                icon: ArrowLeftRight,
+                to: '/opd/assignment',
+              },
+              {
+                label: 'Doctor Queues',
+                icon: Stethoscope,
+                to: '/opd/doctor-queues',
+              },
+              {
+                label: 'OPD Reports',
+                icon: FileBarChart2,
+                to: '/opd/reports',
+              },
+            ].map((act) => {
+              const Icon = act.icon;
+              return (
+                <Link
+                  key={act.to}
+                  to={act.to}
+                  className="rounded-xl border border-blue-100 dark:border-slate-800 bg-blue-50/60 dark:bg-slate-950/60 hover:bg-blue-100/70 dark:hover:bg-slate-800 p-3 flex flex-col items-center justify-center text-center gap-1.5 transition"
+                >
+                  <Icon className="w-5 h-5 text-blue-600" />
+                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100 leading-tight">
+                    {act.label}
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Emergency Awareness Banner (Preserves emergency fast-track; operational visibility only) */}
-      {(live.emergencyAlerts.length > 0 || (s.emergencyPatients || 0) > 0) && (
-        <div className="bg-red-50/90 dark:bg-red-950/30 border border-red-200 dark:border-red-900 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
-              <AlertTriangle className="w-5 h-5" />
+      {/* ── Row 3: Recent OPD Patients | Patients Awaiting Assignment ──── */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Recent OPD Patients */}
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-blue-600" />
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">Recent OPD Patients</h2>
             </div>
-            <div>
-              <h3 className="text-sm font-extrabold text-red-900 dark:text-red-200">
-                Active Emergency Priority Cases ({s.emergencyPatients ?? live.emergencyAlerts.length})
-              </h3>
-              <p className="text-xs text-red-700 dark:text-red-300 mt-0.5">
-                Emergency patients bypass routine OPD queues and upfront payment rules directly to immediate clinical care. Monitor alerts below without delaying care.
-              </p>
-            </div>
-          </div>
-          <Link
-            to="/opd/smart-queue?priority=emergency"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shrink-0"
-          >
-            View Emergency Flow <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-      )}
-
-      {/* Section A: Today's OPD Overview (15 Real Metrics) */}
-      <section>
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-extrabold uppercase tracking-wider text-muted-foreground">
-            Today&apos;s OPD Overview
-          </h2>
-          <Link to="/opd/smart-queue" className="text-xs font-bold text-primary hover:underline inline-flex items-center gap-1">
-            Full Smart Queue <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-          {kpiCards.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div
-                key={item.label}
-                className={`bg-card border rounded-2xl p-4 shadow-2xs transition ${
-                  item.danger
-                    ? 'border-red-300 dark:border-red-900'
-                    : item.highlight
-                    ? 'border-teal-300 dark:border-teal-800'
-                    : 'border-border'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-muted-foreground leading-tight">{item.label}</span>
-                  <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${item.tone}`}>
-                    <Icon className="w-4 h-4" />
-                  </span>
-                </div>
-                <div className="text-2xl font-black text-foreground mt-2 tabular-nums">{item.value}</div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Section B & C: Live Queue Overview + Doctor Availability Summary */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Live Queue Overview */}
-        <div className="xl:col-span-2 bg-card border border-border rounded-2xl shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-extrabold text-foreground">Live Queue Overview</h2>
-              <p className="text-xs text-muted-foreground">
-                Waiting, assigned, and delayed patients prioritized by clinical triage urgency.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 text-xs">
-              <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 font-bold border border-amber-200">
-                Delayed: {live.delayedPatients.length}
-              </span>
-              <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 font-bold border border-blue-200">
-                Waiting: {live.waitingPatients.length}
-              </span>
-            </div>
+            <Link
+              to="/opd/smart-queue"
+              className="text-xs font-bold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <span>View All</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-primary text-primary-foreground">
-                  <th className="py-2.5 px-4 font-bold">Encounter</th>
-                  <th className="py-2.5 px-4 font-bold">Patient</th>
-                  <th className="py-2.5 px-4 font-bold">Priority</th>
-                  <th className="py-2.5 px-4 font-bold">Stage</th>
-                  <th className="py-2.5 px-4 font-bold">Department</th>
-                  <th className="py-2.5 px-4 font-bold">Wait</th>
-                  <th className="py-2.5 px-4 font-bold text-right">Action</th>
+                <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-50/60 dark:bg-slate-950/40">
+                  <th className="py-2.5 pl-4 pr-2">#</th>
+                  <th className="py-2.5 px-2.5">Patient</th>
+                  <th className="py-2.5 px-2.5">Visit No.</th>
+                  <th className="py-2.5 px-2.5">Department</th>
+                  <th className="py-2.5 px-2.5">Status</th>
+                  <th className="py-2.5 px-2.5">Wait Time</th>
+                  <th className="py-2.5 pl-2.5 pr-4 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
-                {live.waitingPatients.length === 0 ? (
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {visibleRecentRows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-muted-foreground">
-                      No patients currently waiting in OPD queue.
+                    <td colSpan={7} className="py-10 text-center text-slate-400">
+                      No patients dispatched from Triage/Vitals to OPD yet.
                     </td>
                   </tr>
                 ) : (
-                  live.waitingPatients.slice(0, 8).map((row: any) => {
-                    const readyAssign = ['WAITING_FOR_OPD_COORDINATOR', 'VITALS_COMPLETED', 'TRIAGE_COMPLETED'].includes(
-                      String(row.status || '').toUpperCase()
-                    );
+                  visibleRecentRows.map((enc, idx) => {
+                    const statusKey = String(enc.status_code || enc.status || '').toUpperCase();
+                    const statusMeta = STATUS_BADGE_MAP[statusKey] || {
+                      label: statusKey.replace(/_/g, ' '),
+                      cls: 'bg-slate-100 text-slate-700',
+                    };
                     return (
-                      <tr key={row.id} className="hover:bg-muted/40 transition-colors">
-                        <td className="py-3 px-4 font-mono font-bold text-foreground">{row.encounter_number}</td>
-                        <td className="py-3 px-4 font-semibold text-foreground">
-                          {row.first_name} {row.last_name}
+                      <tr key={enc.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 pl-4 pr-2 font-bold text-slate-600 dark:text-slate-300">
+                          {idx + 1}
                         </td>
-                        <td className="py-3 px-4">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border capitalize ${getPriorityBadgeClass(row.priority)}`}>
-                            {row.priority || 'normal'}
+                        <td className="py-2.5 px-2.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          {enc.first_name} {enc.last_name}
+                        </td>
+                        <td className="py-2.5 px-2.5 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {enc.encounter_number || `PAT-${enc.patient_id}`}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {enc.assigned_department_name || '—'}
+                        </td>
+                        <td className="py-2.5 px-2.5 whitespace-nowrap">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusMeta.cls}`}>
+                            {statusMeta.label}
                           </span>
                         </td>
-                        <td className="py-3 px-4">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getStageBadgeClass(row.status)}`}>
-                            {String(row.status || '').replace(/_/g, ' ')}
-                          </span>
+                        <td className="py-2.5 px-2.5 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          {formatWaitMinutes(enc.waiting_duration_minutes)}
                         </td>
-                        <td className="py-3 px-4 text-muted-foreground">{row.department_name || 'Unassigned'}</td>
-                        <td className="py-3 px-4 font-semibold">
-                          <span className={(row.wait_minutes || 0) > 30 ? 'text-red-600' : 'text-foreground'}>
-                            {formatWaitDuration(row.wait_minutes)}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          {readyAssign ? (
-                            <Link
-                              to={`/opd/assignment?encounter_id=${row.id}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary text-primary-foreground font-bold hover:bg-primary/90"
-                            >
-                              Assign
-                            </Link>
-                          ) : (
-                            <Link
-                              to={`/opd/smart-queue?search=${encodeURIComponent(row.encounter_number)}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border hover:bg-muted font-semibold"
-                            >
-                              Monitor
-                            </Link>
-                          )}
+                        <td className="py-2.5 pl-2.5 pr-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/opd/smart-queue?encounter_id=${enc.id}`)}
+                            className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            View
+                          </button>
                         </td>
                       </tr>
                     );
@@ -273,143 +570,74 @@ const OPDDashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Doctor Availability Summary */}
-        <div className="bg-card border border-border rounded-2xl shadow-xs flex flex-col overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-extrabold text-foreground">Doctor Availability</h2>
-              <p className="text-xs text-muted-foreground">Live OPD duty & active patient loads</p>
-            </div>
-            <Link to="/opd/doctor-availability" className="text-xs font-bold text-primary hover:underline">
-              View All
-            </Link>
-          </div>
-          <div className="grid grid-cols-4 gap-2 p-4 border-b border-border bg-muted/20 text-center">
-            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40">
-              <div className="text-lg font-black text-emerald-700 dark:text-emerald-300">{docSum.available}</div>
-              <div className="text-[10px] font-bold text-emerald-700/80 uppercase">Avail</div>
-            </div>
-            <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40">
-              <div className="text-lg font-black text-amber-700 dark:text-amber-300">{docSum.busy}</div>
-              <div className="text-[10px] font-bold text-amber-700/80 uppercase">Busy</div>
-            </div>
-            <div className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/40">
-              <div className="text-lg font-black text-purple-700 dark:text-purple-300">{docSum.onLeave}</div>
-              <div className="text-[10px] font-bold text-purple-700/80 uppercase">Leave</div>
-            </div>
-            <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40">
-              <div className="text-lg font-black text-rose-700 dark:text-rose-300">{docSum.unavailable}</div>
-              <div className="text-[10px] font-bold text-rose-700/80 uppercase">Off</div>
-            </div>
-          </div>
-          <div className="divide-y divide-border overflow-y-auto max-h-72">
-            {docSum.doctors.slice(0, 8).map((doc: any) => (
-              <div key={doc.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <div className="font-bold text-foreground truncate">Dr. {doc.first_name} {doc.last_name}</div>
-                  <div className="text-[11px] text-muted-foreground truncate">{doc.department_name || doc.specialization}</div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="font-bold text-foreground">{doc.active_workload}/{doc.max_active_patients} pts</div>
-                  <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
-                    doc.availability_status === 'available'
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : doc.availability_status === 'busy'
-                      ? 'bg-amber-50 text-amber-700'
-                      : 'bg-rose-50 text-rose-700'
-                  }`}>
-                    {String(doc.availability_status || '').replace('_', ' ')}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Section D & E: Department Performance + Recent Activity */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        {/* Department Performance */}
-        <div className="bg-card border border-border rounded-2xl shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+        {/* Patients Awaiting Assignment */}
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="px-4 py-3 bg-blue-700 text-white flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-primary" />
-              <h2 className="text-base font-extrabold text-foreground">Department Performance</h2>
+              <UserIcon className="w-4 h-4" />
+              <h2 className="text-sm font-extrabold">Patients Awaiting Assignment</h2>
+              <span className="px-2 py-0.5 rounded-full bg-white text-blue-700 text-[11px] font-extrabold">
+                {awaitingAssignmentCount}
+              </span>
             </div>
-            <Link to="/opd/departments" className="text-xs font-bold text-primary hover:underline">
-              Department Overview
-            </Link>
+            <button
+              type="button"
+              onClick={() => setAwaitingCollapsed((v) => !v)}
+              className="p-1 rounded-lg hover:bg-white/15 cursor-pointer"
+              aria-label="Toggle awaiting assignment panel"
+            >
+              {awaitingCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+            </button>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-muted/60 text-muted-foreground border-b border-border">
-                  <th className="py-2.5 px-4 font-bold">Department</th>
-                  <th className="py-2.5 px-3 font-bold text-center">Doctors</th>
-                  <th className="py-2.5 px-3 font-bold text-center">Today</th>
-                  <th className="py-2.5 px-3 font-bold text-center">Waiting</th>
-                  <th className="py-2.5 px-3 font-bold text-center">In Consult</th>
-                  <th className="py-2.5 px-3 font-bold text-center">Done</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {depts.slice(0, 8).map((dept: any) => (
-                  <tr key={dept.id} className="hover:bg-muted/30">
-                    <td className="py-2.5 px-4 font-bold text-foreground">{dept.name}</td>
-                    <td className="py-2.5 px-3 text-center font-semibold">{dept.available_doctors}</td>
-                    <td className="py-2.5 px-3 text-center font-semibold">{dept.patient_volume_today}</td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold">{dept.waiting_patients}</span>
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">{dept.active_consultations}</span>
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold">{dept.completed_today}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
 
-        {/* Recent Activity */}
-        <div className="bg-card border border-border rounded-2xl shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-primary" />
-              <h2 className="text-base font-extrabold text-foreground">Recent Assignment & Operational Activity</h2>
-            </div>
-            <Link to="/opd/assignment-audit" className="text-xs font-bold text-primary hover:underline">
-              Full Audit Log
-            </Link>
-          </div>
-          <div className="divide-y divide-border max-h-80 overflow-y-auto">
-            {recent.assignments.length === 0 && recent.auditEvents.length === 0 ? (
-              <div className="py-10 text-center text-xs text-muted-foreground">
-                No assignment actions recorded yet.
+          {!awaitingCollapsed && (
+            <div className="p-4 bg-gradient-to-br from-blue-50/70 to-sky-50/40 dark:from-slate-900 dark:to-slate-950 space-y-3">
+              <div className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-200">
+                <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  Select a patient from the queue to view details, check vital signs, and assign the appropriate
+                  department and doctor.
+                </p>
               </div>
-            ) : (
-              recent.assignments.map((a: any) => (
-                <div key={`assign-${a.id}`} className="px-5 py-3 flex items-start justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-bold text-foreground">
-                      <span className="capitalize">{a.action}</span>: {a.patient_name} ({a.encounter_number})
+
+              {awaitingPatients.length > 0 ? (
+                <div className="space-y-2">
+                  {awaitingPatients.slice(0, 3).map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-blue-100 dark:border-slate-800 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 dark:text-white truncate">
+                          {p.first_name} {p.last_name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {p.encounter_number} · {p.chief_complaint || 'Vitals recorded'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/opd/smart-queue?encounter_id=${p.id}`)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                      >
+                        Assign →
+                      </button>
                     </div>
-                    <div className="text-muted-foreground mt-0.5">
-                      Routed to <span className="font-semibold text-foreground">{a.to_department_name}</span> — Dr. {a.to_doctor_name}
-                      {a.reason ? ` • "${a.reason}"` : ''}
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0 text-[11px] text-muted-foreground">
-                    <div>{formatDateTime(a.performed_at)}</div>
-                    <div>by {a.performed_by_name}</div>
-                  </div>
+                  ))}
                 </div>
-              ))
-            )}
-          </div>
+              ) : (
+                <div className="pt-1 flex justify-end">
+                  <Link
+                    to="/opd/smart-queue"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                  >
+                    <span>Open Patient Queue</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

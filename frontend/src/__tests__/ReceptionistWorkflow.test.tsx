@@ -145,7 +145,7 @@ describe('ReceptionistWorkflow (Patient Intake - Visit Management UI)', () => {
 
     expect(screen.getByRole('heading', { name: 'Patient Intake' })).toBeInTheDocument();
     expect(screen.getByText('Manage patient visits, check-ins, and triage handoffs.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /scan qr/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /scan qr/i })).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText('Awoke Derssie')).toBeInTheDocument();

@@ -1,17 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, User as AuthUser } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { getDashboardRouteForRole } from '../utils/roleRoutes';
-import { setStoredUser } from '../utils/authStorage';
+import { consumeAuthNotice, setStoredUser } from '../utils/authStorage';
 import api from '../services/api';
 import HospitalLogo from '../components/HospitalLogo';
 import {
   Stethoscope, Eye, EyeOff, AlertCircle, Shield, Building2, User,
   HeartPulse, Receipt, Banknote, FlaskConical, Pill, Zap, ArrowRight,
-  KeyRound, Lock, CheckCircle2, QrCode, ShieldCheck, X,
-  Users, Cpu, HeartHandshake, UserCheck
+  KeyRound, Lock, CheckCircle2, QrCode, ShieldCheck, X, Scan,
+  Users, Cpu, HeartHandshake, UserCheck, Bed
 } from 'lucide-react';
 
 const LoginPage: React.FC = () => {
@@ -41,6 +41,13 @@ const LoginPage: React.FC = () => {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [changePasswordError, setChangePasswordError] = useState('');
   const [changePasswordLoading, setChangePasswordLoading] = useState(false);
+
+  useEffect(() => {
+    const notice = consumeAuthNotice();
+    if (notice) {
+      setError(notice);
+    }
+  }, []);
 
   const performLogin = async (loginEmail: string, loginPass: string) => {
     setError('');
@@ -121,24 +128,35 @@ const LoginPage: React.FC = () => {
   const handleQuickRoleLogin = async (accEmail: string, roleLabel: string, roleKey: string) => {
     setEmail(accEmail);
     setPassword('Hospital@2024');
+    setError('');
+    setRegistrationNotice('');
+    setInfoNotice('');
     setLoadingRole(roleLabel);
     setShowQuickAccessModal(false);
+    setLoading(true);
     try {
-      await performLogin(accEmail, 'Hospital@2024');
-    } catch {
+      const user = await login(accEmail, 'Hospital@2024');
+      navigate(getDashboardRouteForRole(user?.role));
+    } catch (loginErr: any) {
       if (typeof demoSwitchRole === 'function') {
-        setError('');
-        setLoading(true);
         try {
           const switched = await demoSwitchRole(roleKey);
           navigate(getDashboardRouteForRole(switched?.role));
-        } catch {
-          // keep error from performLogin
-        } finally {
-          setLoading(false);
-          setLoadingRole(null);
+          return;
+        } catch (switchErr: any) {
+          const msg =
+            switchErr?.response?.data?.message ||
+            loginErr?.response?.data?.message ||
+            'Unable to sign in with quick role access. Please check backend server and database connection.';
+          setError(msg);
         }
+      } else {
+        const msg = loginErr?.response?.data?.message || 'Unable to sign in.';
+        setError(msg);
       }
+    } finally {
+      setLoading(false);
+      setLoadingRole(null);
     }
   };
 
@@ -148,11 +166,13 @@ const LoginPage: React.FC = () => {
     { label: 'OPD Coordinator', role: 'opd_coordinator', email: 'opd.coordinator@hospital.com', icon: UserCheck },
     { label: 'Doctor', role: 'doctor', email: 'doctor@hospital.com', icon: Stethoscope },
     { label: 'Nurse / Triage', role: 'nurse', email: 'nurse@hospital.com', icon: HeartPulse },
+    { label: 'Admission Officer', role: 'admission_officer', email: 'admission@hospital.com', icon: Bed },
+    { label: 'Ward Nurse', role: 'ward_nurse', email: 'wardnurse@hospital.com', icon: HeartPulse },
     { label: 'Receptionist', role: 'receptionist', email: 'reception@hospital.com', icon: Receipt },
     { label: 'Cashier POS', role: 'cashier', email: 'cashier@hospital.com', icon: Banknote },
     { label: 'Lab Tech', role: 'lab_technician', email: 'labtech@hospital.com', icon: FlaskConical },
+    { label: 'Radiology Tech', role: 'radiology_technician', email: 'radiology@hospital.com', icon: Scan },
     { label: 'Pharmacist', role: 'pharmacist', email: 'pharmacist@hospital.com', icon: Pill },
-    { label: 'Patient Portal', role: 'patient', email: 'patient@hospital.com', icon: User },
   ];
 
   const pillars = [
@@ -323,12 +343,8 @@ const LoginPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Session Policy & Forgot Password */}
-              <div className="flex items-center justify-between text-xs pt-0.5">
-                <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
-                  <ShieldCheck className="w-3.5 h-3.5 text-primary/80 dark:text-blue-400 shrink-0" />
-                  <span>Session ends when browser closes</span>
-                </span>
+              {/* Forgot Password */}
+              <div className="flex items-center justify-end text-xs pt-0.5">
                 <button
                   type="button"
                   onClick={() => setInfoNotice('Please contact your Hospital System Administrator to reset your password.')}

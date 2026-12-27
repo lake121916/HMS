@@ -31,7 +31,7 @@ const init = (serverInstance) => {
       // Broadcast to all staff roles (excludes patients)
       const staffRoles = [
         'super_admin', 'admin', 'doctor', 'nurse', 'receptionist',
-        'pharmacist', 'cashier', 'lab_technician', 'hospital_manager'
+        'pharmacist', 'cashier', 'lab_technician', 'radiology_technician', 'hospital_manager'
       ];
       
       let recipient = io;

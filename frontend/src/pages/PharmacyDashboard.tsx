@@ -20,9 +20,8 @@ import {
   PlusCircle, ShieldAlert, Boxes, FileText, ShoppingCart,
   Trash2, Printer, Shield, Lock, Plus, Minus,
   Clock, Check, Banknote, X,
-  Building, Sparkles, QrCode
+  Building, Sparkles
 } from 'lucide-react';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import PatientIdentityBanner from '../components/PatientIdentityBanner';
 import RoleDashboardCharts from '../components/dashboard/RoleDashboardCharts';
 import { StatisticCard, StatusToast } from '../components/common/PremiumUI';
@@ -273,23 +272,6 @@ export const PharmacyDashboard: React.FC = () => {
 
   // ── Label Modal State ────────────────────────────────────────────────
   const [labelModalData, setLabelModalData] = useState<PrescriptionLabelData | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
-
-  const handlePatientScanVerified = (result: any) => {
-    setShowScannerModal(false);
-    const patient = result?.patient || result;
-    if (!patient) return;
-    setVerifiedPatient(patient);
-    const fullName = `${patient.first_name} ${patient.last_name}`;
-    setRxSearch(fullName);
-    setActiveTab('prescriptions');
-    setRxFilter('all');
-    if (patient.allergies) {
-      showToast('warning', `Identified patient ${fullName} (${patient.mrn || 'ID #' + patient.id}). Documented Allergies: ${patient.allergies}`);
-    } else {
-      showToast('success', `Identified patient: ${fullName} (${patient.mrn || 'ID #' + patient.id}). Filtering active prescriptions.`);
-    }
-  };
 
   // Ref for print container
   const printAreaRef = useRef<HTMLDivElement>(null);
@@ -754,15 +736,6 @@ export const PharmacyDashboard: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-9 px-3 bg-primary/10 hover:bg-primary/15 text-primary border border-primary/25 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>Scan Patient QR</span>
-          </button>
-
           <button
             onClick={() => setActiveTab('pos')}
             className="h-9 px-3 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
@@ -2663,17 +2636,6 @@ export const PharmacyDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* ── Pharmacy Patient QR Scanner Modal ── */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          department="Pharmacy"
-          requireTwoIdentifierVerification={true}
-          onPatientVerified={handlePatientScanVerified}
-          continueLabel="Open Patient Prescriptions"
-        />
-      )}
     </div>
   );
 };

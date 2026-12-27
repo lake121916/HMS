@@ -15,6 +15,8 @@ export const getRolePatientWorkflowUrl = (role: string, patientId: number): stri
       return `/consultation?patient_id=${patientId}`;
     case 'lab_technician':
       return `/lab-dashboard?patient_id=${patientId}`;
+    case 'radiology_technician':
+      return `/radiology-technician?patient_id=${patientId}`;
     case 'pharmacist':
       return `/pharmacy?patient_id=${patientId}`;
     case 'cashier':
@@ -40,6 +42,8 @@ export const getRoleWorkflowLabel = (role: string): string => {
       return 'Doctor Consultation';
     case 'lab_technician':
       return 'Laboratory';
+    case 'radiology_technician':
+      return 'Radiology Imaging Desk';
     case 'pharmacist':
       return 'Pharmacy';
     case 'cashier':

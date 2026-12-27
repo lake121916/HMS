@@ -6,7 +6,7 @@ import type { Patient } from '../hooks/useApi';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  Plus, Search, Edit, Trash2, X, Eye, Users, QrCode,
+  Plus, Search, Edit, Trash2, X, Eye, Users,
   CheckCircle2, Phone, User as UserIcon, Check,
   MoreHorizontal, ChevronDown, Loader2, ArrowRight
 } from 'lucide-react';
@@ -14,7 +14,6 @@ import { TablePagination } from '../components/common/TablePagination';
 import api from '../services/api';
 import PatientQRCode from '../components/PatientQRCode';
 import type { PatientCardData } from '../components/PatientIDCard';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import PatientRegistrationModal from '../components/PatientRegistrationModal';
 import { useToast } from '../contexts/ToastContext';
 
@@ -141,7 +140,6 @@ const PatientsPage: React.FC = () => {
   const [editing, setEditing] = useState<Patient | null>(null);
   const [viewing, setViewing] = useState<Patient | null>(null);
   const [viewingQr, setViewingQr] = useState<PatientCardData | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -165,20 +163,6 @@ const PatientsPage: React.FC = () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
-
-  const handlePatientScanVerified = async (result: any) => {
-    setShowScannerModal(false);
-    const scanned = result?.patient;
-    if (!scanned) return;
-    try {
-      const res = await api.get(`/patients/${scanned.id}`);
-      setViewing(res.data.data);
-      setViewingQr(null);
-      setViewModal(true);
-    } catch {
-      setSearch(scanned.first_name + ' ' + scanned.last_name);
-    }
-  };
   // ── TanStack Query hooks ──────────────────────────────────────────────────
   const { data, isLoading, isFetching } = usePatients({
     page,
@@ -277,14 +261,6 @@ const PatientsPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-10 px-4 rounded-xl bg-primary/10 hover:bg-primary/15 text-primary border border-primary/25 text-xs font-bold transition flex items-center gap-2 cursor-pointer"
-          >
-            <QrCode className="w-4 h-4" />
-            <span>Scan QR</span>
-          </button>
           {can('patients:create') && (
             <button
               type="button"
@@ -855,15 +831,6 @@ const PatientsPage: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
-      {/* ── QR Scanner Modal ── */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          onPatientVerified={handlePatientScanVerified}
-          continueLabel="Open Patient Record"
-        />
       )}
     </div>
   );

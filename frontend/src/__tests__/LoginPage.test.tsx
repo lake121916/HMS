@@ -24,6 +24,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
 });
 
 import { LanguageProvider } from '../contexts/LanguageContext';
+import { setAuthNotice } from '../utils/authStorage';
 
 const renderLogin = () =>
   render(
@@ -145,6 +146,15 @@ describe('LoginPage Component', () => {
 
       await waitFor(() =>
         expect(screen.getByRole('button', { name: /signing in/i })).toBeDisabled()
+      );
+    });
+
+    it('displays preserved session notice when redirected back to /login', async () => {
+      setAuthNotice('Your session has expired. Please sign in again.');
+      renderLogin();
+
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent('Your session has expired. Please sign in again.')
       );
     });
   });

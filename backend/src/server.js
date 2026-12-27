@@ -104,7 +104,6 @@ app.use('/api/reports', auditLog);
 app.use('/api/admin', auditLog);
 app.use('/api/blood-bank', auditLog);
 app.use('/api/insurance', auditLog);
-app.use('/api/portal', auditLog);
 app.use('/api/workflow', auditLog);
 app.use('/api/fhir', auditLog);
 app.use('/api/encounters', auditLog);
@@ -159,7 +158,6 @@ app.use('/api/admin', require('./routes/admin'));
 app.use('/api/telehealth', require('./routes/telehealth'));
 app.use('/api/blood-bank', require('./routes/bloodBank'));
 app.use('/api/insurance', require('./routes/insurance'));
-app.use('/api/portal', require('./routes/portal'));
 app.use('/api/workflow', require('./routes/workflow'));
 app.use('/api/fhir', require('./routes/fhir'));
 // ── New workflow routes ──────────────────────────────────────
@@ -193,18 +191,23 @@ const server = http.createServer(app);
 socketService.init(server);
 
 const PORT = parseInt(process.env.PORT, 10) || 5000;
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || undefined;
 
 if (process.env.NODE_ENV !== 'test') {
-  server.listen(PORT, HOST, () => {
-    console.log(`Server running on http://${HOST}:${PORT}`);
+  const onListen = () => {
+    console.log(`Server running on http://${HOST || 'localhost'}:${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV}`);
     sendAppointmentReminders().catch(error => console.error('Reminder worker error:', error.message));
     startTelegramPolling().catch(error => console.error('Telegram bot error:', error.message));
     setInterval(() => {
       sendAppointmentReminders().catch(error => console.error('Reminder worker error:', error.message));
     }, 60 * 60 * 1000);
-  });
+  };
+  if (HOST) {
+    server.listen(PORT, HOST, onListen);
+  } else {
+    server.listen(PORT, onListen);
+  }
 }
 
 module.exports = app;

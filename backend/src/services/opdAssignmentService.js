@@ -329,7 +329,7 @@ async function assignOrReassignEncounter({
     }).catch(() => {});
 
     try {
-      socketService.broadcast('patient:assigned', {
+      const assignedPayload = {
         encounter_id: cleanEncId,
         patient_id: encounter.patient_id,
         department_id: cleanDeptId,
@@ -339,14 +339,20 @@ async function assignOrReassignEncounter({
         doctor_name: `Dr. ${doctor.first_name} ${doctor.last_name}`,
         action: histAction,
         queue_token: queueToken
-      });
-      socketService.broadcast('opd-queue-update', {
+      };
+      const queuePayload = {
         type: isReassign ? 'patient_reassigned' : 'patient_assigned',
         encounter_id: cleanEncId,
         department_id: cleanDeptId,
         doctor_id: cleanDocId,
         queue_token: queueToken
-      });
+      };
+      if (doctor.user_id) {
+        socketService.emitToUser(doctor.user_id, 'patient:assigned', assignedPayload);
+        socketService.emitToUser(doctor.user_id, 'opd-queue-update', queuePayload);
+      }
+      socketService.emitToRole('opd_coordinator', 'patient:assigned', assignedPayload);
+      socketService.emitToRole('opd_coordinator', 'opd-queue-update', queuePayload);
     } catch (_) {}
 
     return {

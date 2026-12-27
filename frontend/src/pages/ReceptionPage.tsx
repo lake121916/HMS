@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, ArrowRight, ArrowUpRight, FileText, UserPlus,
   Calendar, X, Clock, Eye,
-  RefreshCw, Users, QrCode, LayoutGrid
+  RefreshCw, Users, LayoutGrid
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -12,9 +12,8 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import api from '../services/api';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import PatientRegistrationModal from '../components/PatientRegistrationModal';
-import { getRolePatientWorkflowUrl, getRoleWorkflowLabel } from '../utils/roleWorkflowRouting';
+import { getRolePatientWorkflowUrl } from '../utils/roleWorkflowRouting';
 import {
   StatisticCard,
   StatusToast
@@ -175,14 +174,6 @@ const ReceptionPage: React.FC = () => {
   // Modals state
   const [showRegModal, setShowRegModal] = useState(false);
   const [showApptModal, setShowApptModal] = useState(false);
-  const [showScannerModal, setShowScannerModal] = useState(false);
-
-  const handlePatientScanContinue = (result: any) => {
-    setShowScannerModal(false);
-    const scannedPatient = result?.patient;
-    if (!scannedPatient?.id) return;
-    navigate(getRolePatientWorkflowUrl(user?.role || 'receptionist', scannedPatient.id));
-  };
 
   // Appointment form state
 
@@ -387,15 +378,6 @@ const ReceptionPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowScannerModal(true)}
-            className="h-9 px-3 rounded-xl bg-primary/10 hover:bg-primary/15 text-primary border border-primary/25 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <QrCode className="h-4 w-4" />
-            <span>Scan QR</span>
-          </button>
-
           <button
             onClick={() => setShowRegModal(true)}
             className="h-9 px-3.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
@@ -845,15 +827,6 @@ const ReceptionPage: React.FC = () => {
         </div>
       )}
 
-      {/* ── Patient QR Scanner Modal ── */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          onContinue={handlePatientScanContinue}
-          continueLabel={`Open in ${getRoleWorkflowLabel(user?.role || 'receptionist')}`}
-        />
-      )}
     </div>
   );
 };

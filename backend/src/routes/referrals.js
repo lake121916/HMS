@@ -138,9 +138,27 @@ router.post('/', authenticate, authorize('doctor', 'admin', 'super_admin'), asyn
       urgency
     });
 
-    resolvePatientSummary(patient_id).then((pat) => {
+    resolvePatientSummary(patient_id).then(async (pat) => {
+      if (receiving_department_id) {
+        const deptDocsRes = await pool.query(
+          'SELECT user_id FROM doctors WHERE department_id = $1 AND user_id IS NOT NULL',
+          [receiving_department_id]
+        ).catch(() => ({ rows: [] }));
+        const targetDocUserIds = deptDocsRes.rows.map((r) => r.user_id).filter(Boolean);
+        if (targetDocUserIds.length > 0) {
+          await notifyUsers({
+            userIds: targetDocUserIds,
+            patientId: patient_id,
+            type: urgency === 'emergency' ? 'alert' : 'system',
+            title: `Department Referral Received`,
+            message: `${pat.name} referred (${urgency}): ${reason}.`,
+            metadata: { referral_id: created.id, referral_type, receiving_department_id, urgency },
+            excludeUserId: req.user.id
+          }).catch(() => {});
+        }
+      }
       notifyRoles({
-        roles: ['opd_coordinator', 'doctor', 'receptionist'],
+        roles: ['opd_coordinator', 'receptionist'],
         patientId: patient_id,
         type: urgency === 'emergency' ? 'alert' : 'system',
         title: `New ${referral_type === 'external' ? 'External' : 'Internal'} Referral`,

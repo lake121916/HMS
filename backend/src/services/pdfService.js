@@ -443,9 +443,108 @@ async function generateMedicalCertificatePdf(certData, verificationToken) {
   });
 }
 
+// ── 5. Generate Official Diagnostic Radiology Report PDF ──────────────────────
+async function generateRadiologyReportPdf(radData, verificationToken) {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const doc = new PDFDocument({ size: 'A4', margin: 45 });
+      const buffers = [];
+      doc.on('data', buffers.push.bind(buffers));
+      doc.on('end', () => resolve(Buffer.concat(buffers)));
+
+      setupFonts(doc);
+
+      const verifyUrl = `${process.env.APP_URL || 'https://alemketema-hms.et'}/verify/${verificationToken}`;
+      const qrDataUrl = await QRCode.toDataURL(verifyUrl, { margin: 1 });
+
+      const docNumber = radData.accession_number || `RAD-${new Date().getFullYear()}-${String(radData.id).padStart(5, '0')}`;
+      let y = await drawHospitalHeader(doc, 'Diagnostic Radiology Report', 'የራዲዮሎጂ ምርመራ ውጤት', docNumber, qrDataUrl);
+
+      y = drawPatientIdentityBox(doc, radData.patient, y);
+
+      // Study & Technical Metadata
+      doc.rect(45, y, 505, 42).fillAndStroke('#f8fafc', '#e2e8f0');
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#1e3a8a')
+        .text(`STUDY: ${radData.study_type} (${radData.modality || 'Imaging'})`, 55, y + 7);
+      doc.font('Helvetica').fontSize(8).fillColor('#475569')
+        .text(`Body Part: ${radData.body_part || 'Standard'} · Priority: ${(radData.priority || 'routine').toUpperCase()} · Images Stored: ${radData.image_count || 0}`, 55, y + 20);
+      doc.font('Helvetica').fontSize(8).fillColor('#475569')
+        .text(`Requesting Doctor: Dr. ${radData.doctor?.first_name || ''} ${radData.doctor?.last_name || ''} · Identity Verified: ${radData.patient_verified ? 'Yes' : 'Pending'}`, 55, y + 31);
+      y += 50;
+
+      if (radData.clinical_indication) {
+        doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#1e3a8a').text('CLINICAL INDICATION:', 45, y);
+        y += 12;
+        doc.font('Helvetica').fontSize(8.5).fillColor('#0f172a').text(radData.clinical_indication, 45, y, { width: 505 });
+        y += 22;
+      }
+
+      const tech = radData.technical_details || {};
+      const techSummaryParts = [];
+      if (tech.views) techSummaryParts.push(`Views: ${tech.views}`);
+      if (tech.kvp) techSummaryParts.push(`kVp: ${tech.kvp}`);
+      if (tech.mas) techSummaryParts.push(`mAs: ${tech.mas}`);
+      if (tech.contrast_used) techSummaryParts.push(`Contrast: ${tech.contrast_agent || 'Administered'}`);
+      if (tech.radiation_dose_msv) techSummaryParts.push(`Dose: ${tech.radiation_dose_msv} mSv`);
+      if (tech.image_quality) techSummaryParts.push(`Quality: ${tech.image_quality}`);
+      if (techSummaryParts.length > 0) {
+        doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#1e3a8a').text('TECHNICAL EXAMINATION DETAILS:', 45, y);
+        y += 12;
+        doc.font('Helvetica').fontSize(8).fillColor('#334155').text(techSummaryParts.join(' · '), 45, y, { width: 505 });
+        y += 20;
+      }
+
+      // Findings
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#1e3a8a').text('RADIOLOGIC FINDINGS:', 45, y);
+      y += 13;
+      doc.rect(45, y, 505, 85).fillAndStroke('#ffffff', '#cbd5e1');
+      doc.font('Helvetica').fontSize(9).fillColor('#0f172a')
+        .text(radData.findings || 'Findings pending radiologist interpretation.', 55, y + 10, { width: 485 });
+      y += 95;
+
+      // Impression
+      doc.font('Helvetica-Bold').fontSize(9).fillColor(radData.critical_finding ? '#b91c1c' : '#1e3a8a')
+        .text(radData.critical_finding ? 'IMPRESSION (CRITICAL FINDING):' : 'DIAGNOSTIC IMPRESSION:', 45, y);
+      y += 13;
+      doc.rect(45, y, 505, 58).fillAndStroke(radData.critical_finding ? '#fef2f2' : '#f8fafc', radData.critical_finding ? '#fca5a5' : '#cbd5e1');
+      doc.font('Helvetica-Bold').fontSize(9.5).fillColor(radData.critical_finding ? '#991b1b' : '#0f172a')
+        .text(radData.impression || 'Impression pending.', 55, y + 10, { width: 485 });
+      y += 68;
+
+      if (radData.recommendations) {
+        doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#1e3a8a').text('RECOMMENDATIONS:', 45, y);
+        y += 12;
+        doc.font('Helvetica').fontSize(8.5).fillColor('#0f172a').text(radData.recommendations, 45, y, { width: 505 });
+        y += 24;
+      }
+
+      // Signatures
+      y = Math.max(y, 650);
+      doc.rect(45, y, 505, 75).fill('#f8fafc');
+      doc.font('Helvetica-Bold').fontSize(8).fillColor('#475569').text('RADIOLOGY TECHNICIAN:', 60, y + 10);
+      doc.moveTo(60, y + 48).lineTo(230, y + 48).strokeColor('#94a3b8').stroke();
+      doc.font('Helvetica').fontSize(8).fillColor('#334155')
+        .text(radData.technician_name || 'Imaging Technologist', 60, y + 53);
+
+      doc.font('Helvetica-Bold').fontSize(8).fillColor('#475569').text('REPORTING RADIOLOGIST:', 320, y + 10);
+      doc.moveTo(320, y + 48).lineTo(490, y + 48).strokeColor('#94a3b8').stroke();
+      doc.font('Helvetica-Bold').fontSize(8).fillColor('#0f172a')
+        .text(radData.radiologist_name || 'Verified Radiologist', 320, y + 53);
+
+      doc.font('Helvetica').fontSize(7.5).fillColor('#94a3b8')
+        .text('Alem Ketema Enat Hospital Diagnostic Imaging Center · Official Verified Radiology Report', 45, 780, { width: 505, align: 'center' });
+
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 module.exports = {
   generatePrescriptionPdf,
   generateLabResultPdf,
   generateDischargeSummaryPdf,
   generateMedicalCertificatePdf,
+  generateRadiologyReportPdf,
 };

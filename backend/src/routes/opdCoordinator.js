@@ -79,11 +79,17 @@ router.get('/dashboard', handleAsync(async (req, res) => {
     emergencyAlertsRes,
     deptPerfRes,
     recentAssignRes,
-    recentAuditRes
+    recentAuditRes,
+    hourlyTrendRes,
+    weeklyTrendRes,
+    monthlyTrendRes
   ] = await Promise.all([
     pool.query(`
       SELECT
-        COUNT(*) FILTER (WHERE DATE(pe.created_at) = CURRENT_DATE)::int AS total_patients_today,
+        COUNT(*) FILTER (
+          WHERE DATE(pe.created_at) = CURRENT_DATE
+            AND UPPER(pe.status) NOT IN ('REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS', 'CANCELLED')
+        )::int AS total_patients_today,
         COUNT(*) FILTER (WHERE UPPER(pe.status) IN ('REGISTERED', 'WAITING_FOR_TRIAGE'))::int AS waiting_triage,
         COUNT(*) FILTER (WHERE UPPER(pe.status) = 'IN_TRIAGE')::int AS in_triage,
         COUNT(*) FILTER (WHERE UPPER(pe.status) IN ('WAITING_FOR_VITALS', 'RECORDING_VITALS'))::int AS waiting_vitals,
@@ -201,7 +207,7 @@ router.get('/dashboard', handleAsync(async (req, res) => {
       LEFT JOIN departments d ON d.id = ea.department_id
       LEFT JOIN doctors doc ON doc.id = ea.doctor_id
       LEFT JOIN opd_settings os ON os.department_id = ea.department_id
-      WHERE UPPER(pe.status) IN ('WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'WAITING_FOR_OPD_COORDINATOR', 'VITALS_COMPLETED', 'WAITING_FOR_DOCTOR', 'WAITING_FOR_CONSULTATION')
+      WHERE UPPER(pe.status) IN ('WAITING_FOR_OPD_COORDINATOR', 'VITALS_COMPLETED', 'TRIAGE_COMPLETED', 'WAITING_FOR_DOCTOR', 'WAITING_FOR_CONSULTATION')
         AND EXTRACT(EPOCH FROM (NOW() - pe.updated_at)) / 60.0 > COALESCE(os.routine_wait_target_minutes, 30)
       ORDER BY wait_minutes DESC
       LIMIT 10
@@ -266,6 +272,41 @@ router.get('/dashboard', handleAsync(async (req, res) => {
       LEFT JOIN users u ON u.id = oal.actor_user_id
       ORDER BY oal.created_at DESC
       LIMIT 10
+    `),
+    pool.query(`
+      SELECT
+        (EXTRACT(HOUR FROM pe.created_at)::int / 2) * 2 AS bucket_hour,
+        COUNT(*)::int AS total_visits,
+        COUNT(*) FILTER (WHERE UPPER(pe.status) IN ('COMPLETED', 'DISCHARGED'))::int AS completed
+      FROM patient_encounters pe
+      WHERE DATE(pe.created_at) = CURRENT_DATE
+        AND UPPER(pe.status) NOT IN ('REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS', 'CANCELLED')
+      GROUP BY 1
+      ORDER BY 1 ASC
+    `),
+    pool.query(`
+      SELECT
+        DATE(pe.created_at) AS bucket_date,
+        TO_CHAR(DATE(pe.created_at), 'Dy') AS label,
+        COUNT(*)::int AS total_visits,
+        COUNT(*) FILTER (WHERE UPPER(pe.status) IN ('COMPLETED', 'DISCHARGED'))::int AS completed
+      FROM patient_encounters pe
+      WHERE DATE(pe.created_at) >= CURRENT_DATE - INTERVAL '6 days'
+        AND UPPER(pe.status) NOT IN ('REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS', 'CANCELLED')
+      GROUP BY 1, 2
+      ORDER BY 1 ASC
+    `),
+    pool.query(`
+      SELECT
+        DATE_TRUNC('week', pe.created_at)::date AS bucket_date,
+        TO_CHAR(DATE_TRUNC('week', pe.created_at), 'Mon DD') AS label,
+        COUNT(*)::int AS total_visits,
+        COUNT(*) FILTER (WHERE UPPER(pe.status) IN ('COMPLETED', 'DISCHARGED'))::int AS completed
+      FROM patient_encounters pe
+      WHERE DATE(pe.created_at) >= CURRENT_DATE - INTERVAL '27 days'
+        AND UPPER(pe.status) NOT IN ('REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS', 'CANCELLED')
+      GROUP BY 1, 2
+      ORDER BY 1 ASC
     `)
   ]);
 
@@ -347,6 +388,27 @@ router.get('/dashboard', handleAsync(async (req, res) => {
         doctors: doctorCards
       },
       departmentPerformance: deptPerfRes?.rows || [],
+      patientFlowTrend: {
+        today: (hourlyTrendRes?.rows || []).map((r) => {
+          const hr = Number(r.bucket_hour);
+          const label = hr === 0 ? '12AM' : hr < 12 ? `${hr}AM` : hr === 12 ? '12PM' : `${hr - 12}PM`;
+          return {
+            label,
+            totalVisits: parseInt(r.total_visits || 0, 10),
+            completed: parseInt(r.completed || 0, 10),
+          };
+        }),
+        week: (weeklyTrendRes?.rows || []).map((r) => ({
+          label: String(r.label || '').trim(),
+          totalVisits: parseInt(r.total_visits || 0, 10),
+          completed: parseInt(r.completed || 0, 10),
+        })),
+        month: (monthlyTrendRes?.rows || []).map((r) => ({
+          label: String(r.label || '').trim(),
+          totalVisits: parseInt(r.total_visits || 0, 10),
+          completed: parseInt(r.completed || 0, 10),
+        })),
+      },
       recentActivity: {
         assignments: recentAssignRes?.rows || [],
         auditEvents: recentAuditRes?.rows || []
@@ -365,7 +427,7 @@ router.get('/smart-queue', handleAsync(async (req, res) => {
     doctorId = '',
     priority = '',
     status = '',
-    sort = 'arrival_desc',
+    sort = 'waiting_first',
     page = 1,
     limit = 15
   } = req.query;
@@ -374,7 +436,9 @@ router.get('/smart-queue', handleAsync(async (req, res) => {
   const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 15));
   const offset = (pageNum - 1) * pageSize;
 
-  const conditions = ['1=1'];
+  const conditions = [
+    `UPPER(pe.status) NOT IN ('REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS')`
+  ];
   const params = [];
   let idx = 1;
 
@@ -428,12 +492,16 @@ router.get('/smart-queue', handleAsync(async (req, res) => {
     FROM patient_encounters pe
     JOIN patients p ON p.id = pe.patient_id
     LEFT JOIN LATERAL (
-      SELECT priority, chief_complaint, assessed_at
+      SELECT priority, chief_complaint, preliminary_observations, assessed_at,
+             temperature, blood_pressure_systolic, blood_pressure_diastolic, heart_rate, respiratory_rate,
+             pain_score, bmi
       FROM triage_assessments WHERE encounter_id = pe.id
       ORDER BY assessed_at DESC NULLS LAST LIMIT 1
     ) ta ON true
     LEFT JOIN LATERAL (
-      SELECT recorded_at FROM vitals WHERE encounter_id = pe.id
+      SELECT recorded_at, temperature, blood_pressure_systolic, blood_pressure_diastolic,
+             heart_rate, respiratory_rate, oxygen_saturation, pain_score, bmi
+      FROM vitals WHERE encounter_id = pe.id
       ORDER BY recorded_at DESC NULLS LAST LIMIT 1
     ) vit ON true
     LEFT JOIN encounter_assignments ea ON ea.encounter_id = pe.id
@@ -462,11 +530,26 @@ router.get('/smart-queue', handleAsync(async (req, res) => {
         p.gender,
         p.date_of_birth,
         p.phone,
+        p.allergies,
+        p.blood_type,
+        p.medical_history,
         pe.encounter_type,
         pe.intake_pathway,
         pe.status,
         pe.created_at AS arrival_time,
         pe.updated_at,
+        ta.chief_complaint,
+        ta.preliminary_observations,
+        ta.assessed_at AS triage_assessed_at,
+        COALESCE(vit.pain_score, ta.pain_score) AS pain_score,
+        COALESCE(vit.bmi, ta.bmi) AS bmi,
+        COALESCE(vit.heart_rate, ta.heart_rate) AS heart_rate,
+        COALESCE(vit.blood_pressure_systolic, ta.blood_pressure_systolic) AS blood_pressure_systolic,
+        COALESCE(vit.blood_pressure_diastolic, ta.blood_pressure_diastolic) AS blood_pressure_diastolic,
+        COALESCE(vit.temperature, ta.temperature) AS temperature,
+        COALESCE(vit.respiratory_rate, ta.respiratory_rate) AS respiratory_rate,
+        vit.oxygen_saturation,
+        vit.recorded_at AS vitals_recorded_at,
         CASE WHEN appt.id IS NOT NULL THEN 'appointment' ELSE 'walk_in' END AS visit_source,
         COALESCE(ta.priority, 'normal') AS triage_priority,
         CASE WHEN ta.assessed_at IS NOT NULL THEN 'Completed'
@@ -491,8 +574,21 @@ router.get('/smart-queue', handleAsync(async (req, res) => {
     `, params)
   ]);
 
+  const getStatusRank = (rawStatus) => {
+    const sc = String(rawStatus || '').trim().toUpperCase();
+    if (['WAITING_FOR_OPD_COORDINATOR', 'VITALS_COMPLETED', 'TRIAGE_COMPLETED'].includes(sc)) return 1;
+    if (['DEPARTMENT_ASSIGNED', 'DOCTOR_ASSIGNED', 'WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR'].includes(sc)) return 2;
+    if (['IN_CONSULTATION', 'PENDING_INVESTIGATION', 'SERVICES_ORDERED', 'FOLLOW_UP_REQUIRED', 'REFERRED'].includes(sc)) return 3;
+    return 4;
+  };
+
   // Apply chosen sort cleanly after DISTINCT ON
   const sorted = [...rowsRes.rows].sort((a, b) => {
+    if (sort === 'waiting_first') {
+      const rankDiff = getStatusRank(a.status) - getStatusRank(b.status);
+      if (rankDiff !== 0) return rankDiff;
+      return new Date(a.arrival_time).getTime() - new Date(b.arrival_time).getTime();
+    }
     if (sort === 'arrival_asc') return new Date(a.arrival_time).getTime() - new Date(b.arrival_time).getTime();
     if (sort === 'wait_desc') return (b.waiting_duration_minutes || 0) - (a.waiting_duration_minutes || 0);
     if (sort === 'wait_asc') return (a.waiting_duration_minutes || 0) - (b.waiting_duration_minutes || 0);
@@ -1679,7 +1775,9 @@ router.get('/assignment-audit', handleAsync(async (req, res) => {
   const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 15));
   const offset = (pageNum - 1) * pageSize;
 
-  const conditions = ['1=1'];
+  const conditions = [
+    `UPPER(pe.status) NOT IN ('REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS')`
+  ];
   const params = [];
   let idx = 1;
 

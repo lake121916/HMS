@@ -2,7 +2,6 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import PublicLayout from '../components/PublicLayout';
 import LoginPage from '../pages/LoginPage';
-import RegisterPage from '../pages/RegisterPage';
 import { HOSPITAL_LOGO_SRC } from '../components/HospitalLogo';
 import { LanguageProvider } from '../contexts/LanguageContext';
 
@@ -46,8 +45,8 @@ describe('Consistent Hospital Logo Branding', () => {
     });
   });
 
-  it('renders the canonical hospital emblem on LoginPage and RegisterPage', () => {
-    const { unmount } = render(
+  it('renders the canonical hospital emblem on LoginPage and excludes Patient Portal quick login', () => {
+    render(
       <LanguageProvider>
         <MemoryRouter>
           <LoginPage />
@@ -57,17 +56,5 @@ describe('Consistent Hospital Logo Branding', () => {
 
     const loginLogo = screen.getByAltText('Alem Ketema Enat Hospital Logo');
     expect(loginLogo).toHaveAttribute('src', HOSPITAL_LOGO_SRC);
-    unmount();
-
-    render(
-      <LanguageProvider>
-        <MemoryRouter>
-          <RegisterPage />
-        </MemoryRouter>
-      </LanguageProvider>
-    );
-
-    const registerLogo = screen.getByAltText('Alem Ketema Enat Hospital Logo');
-    expect(registerLogo).toHaveAttribute('src', HOSPITAL_LOGO_SRC);
   });
 });

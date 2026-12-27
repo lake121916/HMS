@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import React from 'react';
 import ErrorBoundary from '../components/ErrorBoundary';
+import { isDynamicImportError, reloadOnDynamicImportError } from '../utils/chunkRecovery';
 
 // A child that throws on render
 const BrokenComponent: React.FC = () => {
@@ -54,5 +55,24 @@ describe('ErrorBoundary Component', () => {
     );
     expect(screen.getByText('Custom error view')).toBeInTheDocument();
     expect(screen.queryByText(/something went wrong/i)).not.toBeInTheDocument();
+  });
+
+  it('detects stale dynamic-import errors and triggers a guarded single reload', () => {
+    window.sessionStorage.clear();
+    const dynamicErr = new TypeError(
+      'Failed to fetch dynamically imported module: http://localhost:3000/src/pages/DoctorDashboardPage.tsx?t=1798372382761'
+    );
+    const reloadSpy = vi.fn();
+
+    expect(isDynamicImportError(dynamicErr)).toBe(true);
+    expect(isDynamicImportError(new Error('Normal crash'))).toBe(false);
+
+    // First failure triggers reload
+    expect(reloadOnDynamicImportError(dynamicErr, reloadSpy)).toBe(true);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    // Immediate second failure within cooldown does not loop
+    expect(reloadOnDynamicImportError(dynamicErr, reloadSpy)).toBe(false);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 });

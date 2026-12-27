@@ -43,7 +43,7 @@ CREATE TABLE users (
     gender VARCHAR(20),
     address TEXT,
     emergency_contact VARCHAR(100),
-    role VARCHAR(50) NOT NULL CHECK (role IN ('super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'lab_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator', 'finance_officer', 'patient')),
+    role VARCHAR(50) NOT NULL CHECK (role IN ('super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'lab_technician', 'radiology_technician', 'radiologist', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator', 'finance_officer', 'patient')),
     is_active BOOLEAN DEFAULT true,
     profile_photo BYTEA,
     profile_photo_mime_type VARCHAR(30),

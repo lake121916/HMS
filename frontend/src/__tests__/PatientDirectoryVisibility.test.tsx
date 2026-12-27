@@ -72,10 +72,10 @@ describe('GlobalNavigation role-based sidebar tab visibility', () => {
     vi.clearAllMocks();
   });
 
-  it('shows Patient Directory and Patient QR Scanner only for receptionist', () => {
+  it('shows Patient Directory only for receptionist and omits Patient QR Scanner across all roles', () => {
     renderWithRole('receptionist');
     expect(screen.getAllByText('Patient Directory').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Patient QR Scanner').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Patient QR Scanner')).not.toBeInTheDocument();
   });
 
   it.each(ALL_ROLES.filter((r) => r !== 'receptionist'))(
@@ -100,16 +100,16 @@ describe('GlobalNavigation role-based sidebar tab visibility', () => {
     }
   );
 
-  it('shows Smart Patient Queue only for opd_coordinator', () => {
+  it('shows Patient Queue only for opd_coordinator', () => {
     renderWithRole('opd_coordinator');
-    expect(screen.getAllByText('Smart Patient Queue').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Patient Queue').length).toBeGreaterThanOrEqual(1);
   });
 
   it.each(ALL_ROLES.filter((r) => r !== 'opd_coordinator'))(
-    'hides Smart Patient Queue for %s',
+    'hides Patient Queue for %s',
     (role) => {
       renderWithRole(role);
-      expect(screen.queryByText('Smart Patient Queue')).not.toBeInTheDocument();
+      expect(screen.queryByText('Patient Queue')).not.toBeInTheDocument();
       expect(screen.queryByText('Off Duty')).not.toBeInTheDocument();
     }
   );

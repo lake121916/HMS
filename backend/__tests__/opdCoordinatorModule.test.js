@@ -303,5 +303,38 @@ describe('OPD Coordinator Module (RBAC, Assignment Safeguards & Operational APIs
       expect(reportRes.statusCode).toBe(200);
       expect(reportRes.body.data.title).toBe('Daily OPD Activity Report');
     });
+
+    it('excludes pre-triage and pre-vitals encounters from OPD Coordinator smart-queue', async () => {
+      const coordToken = tokenFor('opd_coordinator', 882);
+
+      const smartRes = await request(app)
+        .get('/api/opd-coordinator/smart-queue')
+        .set('Authorization', `Bearer ${coordToken}`);
+
+      expect(smartRes.statusCode).toBe(200);
+      const executedSql = pool.query.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(executedSql).toContain(`NOT IN ('REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS')`);
+    });
+
+    it('orders Waiting patients at the top of smart-queue sorted by earliest arrival first', async () => {
+      const coordToken = tokenFor('opd_coordinator', 882);
+
+      pool.query
+        .mockResolvedValueOnce({ rows: [{ total: 3 }] })
+        .mockResolvedValueOnce({
+          rows: [
+            { id: 10, status: 'WAITING_FOR_CONSULTATION', arrival_time: '2026-12-27T08:00:00Z' },
+            { id: 11, status: 'WAITING_FOR_OPD_COORDINATOR', arrival_time: '2026-12-27T09:30:00Z' },
+            { id: 12, status: 'VITALS_COMPLETED', arrival_time: '2026-12-27T08:30:00Z' },
+          ],
+        });
+
+      const res = await request(app)
+        .get('/api/opd-coordinator/smart-queue')
+        .set('Authorization', `Bearer ${coordToken}`);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data.encounters.map((e) => e.id)).toEqual([12, 11, 10]);
+    });
   });
 });

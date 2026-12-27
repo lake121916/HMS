@@ -2,6 +2,7 @@ import { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
 import { getDashboardRouteForRole } from '../utils/roleRoutes';
 import { getStoredUser } from '../utils/authStorage';
+import { reloadOnDynamicImportError } from '../utils/chunkRecovery';
 
 interface Props {
   children: ReactNode;
@@ -27,6 +28,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error in component tree:', error, errorInfo);
+    reloadOnDynamicImportError(error);
     this.setState({ errorInfo });
   }
 

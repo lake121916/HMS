@@ -15,22 +15,6 @@ const profilePhotoUpload = multer({
 
 // ── Public ──────────────────────────────────────────────────────────────────
 
-// Patient self-registration (public — no auth required)
-router.post(
-  '/register',
-  [
-    body('firstName').notEmpty().withMessage('First name is required'),
-    body('lastName').notEmpty().withMessage('Last name is required'),
-    body('email').isEmail().withMessage('Valid email is required'),
-    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
-    body('phone').notEmpty().withMessage('Phone number is required'),
-    body('dateOfBirth').isISO8601().withMessage('Valid date of birth is required'),
-    body('gender').isIn(['male', 'female', 'other']).withMessage('Valid gender is required'),
-  ],
-  validate,
-  authController.registerPatient
-);
-
 router.post(
   '/login',
   [
@@ -106,7 +90,7 @@ router.post(
     body('email').isEmail().withMessage('Valid email is required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
     body('role')
-      .isIn(['admin', 'receptionist', 'doctor', 'nurse', 'lab_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'])
+      .isIn(['admin', 'receptionist', 'doctor', 'nurse', 'admission_officer', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'])
       .withMessage('Invalid staff role'),
   ],
   validate,

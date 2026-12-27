@@ -14,14 +14,13 @@ import api from '../services/api';
 import {
   Receipt, CreditCard, Banknote, CheckCircle2,
   RefreshCw, Printer, Clock, FileText, Smartphone,
-  ChevronRight, QrCode
+  ChevronRight
 } from 'lucide-react';
 
 import ShiftManager from '../components/cashier/ShiftManager';
 import ZReportView from '../components/cashier/ZReportView';
 import ThermalReceiptPrint from '../components/cashier/ThermalReceiptPrint';
 import DigitalPaymentVerifier from '../components/cashier/DigitalPaymentVerifier';
-import WristbandScannerModal from '../components/WristbandScannerModal';
 import PatientJourneyHandoff from '../components/workflow/PatientJourneyHandoff';
 import PatientIdentityBanner from '../components/PatientIdentityBanner';
 import { DashboardHeader, StatisticCard, StatusToast } from '../components/common/PremiumUI';
@@ -79,7 +78,6 @@ const CashierWorkflow: React.FC = () => {
   // Billing queue state
   const [encounters, setEncounters] = useState<PendingEncounter[]>([]);
   const [selected, setSelected] = useState<PendingEncounter | null>(null);
-  const [showScannerModal, setShowScannerModal] = useState(false);
 
   const urlPatientId = searchParams.get('patient_id');
 
@@ -93,22 +91,6 @@ const CashierWorkflow: React.FC = () => {
     }
   }, [urlPatientId, encounters]);
 
-  const handlePatientScanVerified = (result: any) => {
-    setShowScannerModal(false);
-    const patient = result?.patient;
-    if (!patient) return;
-    setActiveTab('billing');
-    const match = encounters.find(e =>
-      (e.first_name?.toLowerCase() === patient.first_name?.toLowerCase() &&
-       e.last_name?.toLowerCase() === patient.last_name?.toLowerCase())
-    );
-    if (match) {
-      openEncounter(match);
-      showToast('success', `Selected pending billing for ${patient.first_name} ${patient.last_name}`);
-    } else {
-      showToast('success', `Identified patient: ${patient.first_name} ${patient.last_name} (${patient.mrn || 'ID #' + patient.id})`);
-    }
-  };
   const [invoiceDetail, setInvoiceDetail] = useState<InvoiceDetail | null>(null);
   const itemsPag = useClientPagination<any>(invoiceDetail?.items || [], 5);
   const [loading, setLoading] = useState(false);
@@ -204,14 +186,6 @@ const CashierWorkflow: React.FC = () => {
         icon={Receipt}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setShowScannerModal(true)}
-              className="h-9 px-3.5 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-            >
-              <QrCode className="h-4 w-4" />
-              <span>Scan Patient</span>
-            </button>
             <button
               onClick={fetchQueue}
               disabled={loading}
@@ -686,17 +660,6 @@ const CashierWorkflow: React.FC = () => {
         <DigitalPaymentVerifier shiftId={activeShiftId} />
       )}
 
-      {/* ── Cashier Station Patient QR Scanner Modal ── */}
-      {showScannerModal && (
-        <WristbandScannerModal
-          isOpen={showScannerModal}
-          onClose={() => setShowScannerModal(false)}
-          department="Cashier"
-          requireTwoIdentifierVerification={true}
-          onPatientVerified={handlePatientScanVerified}
-          continueLabel="Open Pending Billing"
-        />
-      )}
     </div>
   );
 };

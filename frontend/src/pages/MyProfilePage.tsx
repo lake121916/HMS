@@ -44,7 +44,6 @@ const ROLE_DEFAULT_DEPARTMENTS: Record<string, string> = {
   lab_technician: 'Diagnostic Laboratory',
   doctor: 'Clinical Medicine',
   nurse: 'Nursing & Triage',
-  patient: 'Patient Portal',
 };
 
 const formatLastLogin = (iso?: string | null) => {

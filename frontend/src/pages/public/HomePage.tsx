@@ -89,7 +89,7 @@ const testimonials = [
 
 const faqs = [
   { q: 'What are the hospital emergency and intake hours?', a: 'Our Emergency Unit, Neonatal ICU, Operating Theatres, and Laboratory are open 24 hours a day, 7 days a week, 365 days a year.' },
-  { q: 'How can I book an appointment with a specialist doctor?', a: 'You can book an appointment online via our website, call our desk directly at +251 11 123 4567, or visit our Reception Desk in person.' },
+  { q: 'How can I book an appointment with a specialist doctor?', a: 'You can call our reception desk directly at +251 11 123 4567 or visit our Reception Desk in person to schedule a consultation.' },
   { q: 'Does Alem Ketema Enat Hospital accept health insurance?', a: 'Yes! We partner with major national and private health insurance providers as well as Telebirr and digital payment systems.' },
   { q: 'What services are offered in the Maternity Department?', a: 'We offer full prenatal checkups, high-risk pregnancy monitoring, painless labor facilities, C-section surgical suites, and 24/7 NICU support.' },
 ];
@@ -288,8 +288,8 @@ const HomePage: React.FC = () => {
             <div>
               <h3 className="font-bold text-slate-900 dark:text-white text-sm">Insurance & Billing</h3>
               <p className="text-xs text-slate-500 mt-1">Cashless & Telebirr payments</p>
-              <Link to="/login" className="mt-2 inline-block text-xs font-bold text-blue-700 dark:text-blue-400 hover:underline">
-                Patient Portal →
+              <Link to="/services" className="mt-2 inline-block text-xs font-bold text-blue-700 dark:text-blue-400 hover:underline">
+                View Billing &amp; Services →
               </Link>
             </div>
           </div>
