@@ -54,8 +54,8 @@ router.post('/', authenticate, authorize('admin', 'super_admin', 'hospital_manag
   }
 });
 
-// PUT update bed — Ward Nurse / Nurse / Admin
-router.put('/:id', authenticate, authorize('admin', 'super_admin', 'ward_nurse', 'nurse', 'hospital_manager'), async (req, res) => {
+// PUT update bed — Admin / Super Admin / Medical Director only (Nurses handle Admissions, not bed/ward management)
+router.put('/:id', authenticate, authorize('admin', 'super_admin', 'hospital_manager'), async (req, res) => {
   try {
     const { status, ward, bed_number, bed_type, daily_rate } = req.body;
     const prevRes = await pool.query('SELECT status, ward, bed_number FROM beds WHERE id = $1', [req.params.id]);

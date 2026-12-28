@@ -39,7 +39,7 @@ async function notifyBedAvailableForPendingRequests(bed, excludeUserId = null) {
 
   if (pendingRows.length === 0) {
     await notifyRoles({
-      roles: ['ward_nurse'],
+      roles: ['nurse'],
       type: 'admission',
       title: 'Ward Bed Ready & Available',
       message: `${bedLabel} is now available for inpatient admission.`,
@@ -68,7 +68,7 @@ async function notifyBedAvailableForPendingRequests(bed, excludeUserId = null) {
   }
 
   await notifyRoles({
-    roles: ['ward_nurse'],
+    roles: ['nurse'],
     type: 'admission',
     title: 'Bed Available for Pending Admission',
     message: `${bedLabel} is now available — ${pendingRows.length} pending admission request(s) waiting for this ward.`,

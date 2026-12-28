@@ -76,7 +76,7 @@ interface AuditLog {
   timestamp: string;
 }
 
-const STAFF_ROLES = ['super_admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse', 'ward_nurse', 'receptionist', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier'];
+const STAFF_ROLES = ['super_admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse', 'receptionist', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier'];
 const formatRoleLabel = (r: string) => {
   if (r === 'hospital_manager') return 'Medical Director';
   if (r === 'super_admin') return 'Super Admin';
@@ -88,7 +88,6 @@ const ROLE_COLORS: Record<string, string> = {
   opd_coordinator: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300 border-indigo-200',
   doctor: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300 border-green-200',
   nurse: 'bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-300 border-teal-200',
-  ward_nurse: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300 border-emerald-200',
   receptionist: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300 border-orange-200',
   pharmacist: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300 border-indigo-200',
   cashier: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300 border-yellow-200',

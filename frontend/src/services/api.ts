@@ -54,11 +54,24 @@ const processQueue = (error: unknown, token: string | null = null) => {
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean; _netRetry?: boolean };
     const reqUrl = originalRequest?.url || '';
     const isAuthEndpoint =
       reqUrl.includes('/auth/login') ||
       reqUrl.includes('/auth/refresh');
+
+    // Retry idempotent GET requests once on transient dropped sockets / proxy blips (no HTTP response)
+    if (
+      !error.response &&
+      originalRequest &&
+      !originalRequest._netRetry &&
+      String(originalRequest.method || 'get').toLowerCase() === 'get' &&
+      (error.code === 'ERR_NETWORK' || error.code === 'ECONNABORTED' || String(error.message || '').includes('Network Error'))
+    ) {
+      originalRequest._netRetry = true;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return api(originalRequest);
+    }
 
     // Never hijack auth endpoint 401s (invalid credentials, etc.)
     if (isAuthEndpoint) {
@@ -102,6 +115,9 @@ api.interceptors.response.use(
         const { token } = res.data.data;
         setAuthToken(token);
         api.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('hms:authz-refresh'));
+        }
         processQueue(null, token);
         originalRequest.headers.Authorization = `Bearer ${token}`;
         return api(originalRequest);
@@ -116,6 +132,15 @@ api.interceptors.response.use(
       } finally {
         isRefreshing = false;
       }
+    }
+
+    // Immediate frontend permission sync whenever backend revokes/denies a permission
+    if (
+      error.response?.status === 403 &&
+      (error.response?.data as any)?.code === 'PERMISSION_REVOKED' &&
+      typeof window !== 'undefined'
+    ) {
+      window.dispatchEvent(new Event('hms:authz-refresh'));
     }
 
     return Promise.reject(error);

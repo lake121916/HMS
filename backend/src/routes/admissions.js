@@ -5,6 +5,45 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { notifyRoles, notifyUsers, notifyPatientUser, resolvePatientSummary } = require('../services/notificationService');
 const { notifyBedAvailableForPendingRequests } = require('../services/bedWaitlistNotifier');
 
+// Keep consultation status separate from admission status:
+// when a patient is admitted to a ward, any linked encounter/consultation
+// remains 'in_progress' / 'IN_CONSULTATION' (never auto-finalized) so the
+// doctor can continue documenting progress notes, prescriptions, and orders.
+async function keepLinkedConsultationInProgress(client, admission, userId, note) {
+  if (!admission || !admission.encounter_id) return;
+  try {
+    await client.query(
+      `INSERT INTO doctor_consultations (encounter_id, patient_id, doctor_id, status, updated_at)
+       VALUES ($1, $2, $3, 'in_progress', NOW())
+       ON CONFLICT (encounter_id) DO UPDATE SET updated_at = NOW()`,
+      [admission.encounter_id, admission.patient_id, admission.admitting_doctor_id || null]
+    );
+    const encRes = await client.query(
+      `SELECT status FROM patient_encounters WHERE id = $1`,
+      [admission.encounter_id]
+    );
+    const fromStatus = encRes.rows[0]?.status;
+    const upperFrom = String(fromStatus || '').toUpperCase();
+    if (
+      fromStatus &&
+      !['IN_CONSULTATION', 'COMPLETED', 'DISCHARGED', 'CANCELLED', 'PAID', 'NO_SHOW'].includes(upperFrom)
+    ) {
+      await client.query(
+        `UPDATE patient_encounters SET status = 'IN_CONSULTATION', updated_at = NOW() WHERE id = $1`,
+        [admission.encounter_id]
+      );
+      await client.query(
+        `INSERT INTO workflow_status_history (entity_type, entity_id, from_status, to_status, changed_by, notes)
+         VALUES ('encounter', $1, $2, 'IN_CONSULTATION', $3, $4)`,
+        [admission.encounter_id, fromStatus, userId, note]
+      );
+    }
+  } catch (err) {
+    // Do not break bed assignment/arrival confirmation if encounter record is minimal in mocks/legacy data
+    console.warn('keepLinkedConsultationInProgress skipped:', err.message);
+  }
+}
+
 // GET all admissions (including requested, bed_assigned, admitted, discharged)
 router.get('/', authenticate, async (req, res) => {
   try {
@@ -101,12 +140,12 @@ router.get('/:id', authenticate, async (req, res) => {
 });
 
 // POST create admission / admission request
-// - Doctor creates admission request ('requested') -> notifies ward_nurse directly
+// - Doctor creates admission request ('requested') -> notifies nurse directly
 // - Ward Nurse / Admin assigning a bed directly -> reserves bed ('bed_assigned') or admits immediately
 router.post(
   '/',
   authenticate,
-  authorize('admin', 'doctor', 'ward_nurse', 'receptionist', 'super_admin', 'nurse', 'hospital_manager'),
+  authorize('admin', 'doctor', 'nurse', 'receptionist', 'super_admin', 'hospital_manager'),
   async (req, res) => {
     const client = await pool.connect();
     try {
@@ -208,7 +247,7 @@ router.post(
 
         resolvePatientSummary(patient_id).then((pat) => {
           notifyRoles({
-            roles: ['ward_nurse'],
+            roles: ['nurse'],
             patientId: patient_id,
             type: priority === 'emergency' || priority === 'urgent' ? 'alert' : 'admission',
             title: 'New Admission Request from Doctor',
@@ -273,7 +312,7 @@ router.post(
       resolvePatientSummary(patient_id).then((pat) => {
         const bedLabel = bedInfo ? `${bedInfo.ward} — Bed ${bedInfo.bed_number}` : 'Assigned Ward';
         notifyRoles({
-          roles: ['ward_nurse'],
+          roles: ['nurse'],
           patientId: patient_id,
           type: 'admission',
           title: 'Bed Reserved — Incoming Ward Patient',
@@ -313,7 +352,7 @@ router.post(
 router.put(
   '/:id/assign-bed',
   authenticate,
-  authorize('ward_nurse', 'nurse', 'admin', 'super_admin', 'hospital_manager'),
+  authorize('nurse', 'admin', 'super_admin', 'hospital_manager'),
   async (req, res) => {
     const client = await pool.connect();
     try {
@@ -332,7 +371,10 @@ router.put(
       const existing = admRes.rows[0];
       if (!['requested', 'bed_assigned'].includes(existing.status)) {
         await client.query('ROLLBACK');
-        return res.status(400).json({ success: false, message: `Cannot assign bed in status: ${existing.status}` });
+        const msg = existing.status === 'admitted'
+          ? 'This patient is already admitted to a ward bed. Refresh the admissions list to view the current status.'
+          : `Cannot assign bed when admission status is: ${existing.status}`;
+        return res.status(400).json({ success: false, message: msg });
       }
 
       const bedRes = await client.query('SELECT * FROM beds WHERE id = $1 FOR UPDATE', [bed_id]);
@@ -380,13 +422,22 @@ router.put(
         [bed_id, req.user.id, notes || null, req.params.id]
       );
 
-      await client.query('COMMIT');
       const updated = updatedRes.rows[0];
+      if (shouldConfirmNow) {
+        await keepLinkedConsultationInProgress(
+          client,
+          updated,
+          req.user.id,
+          'Patient admitted to ward — consultation remains In Progress until discharge'
+        );
+      }
+
+      await client.query('COMMIT');
 
       resolvePatientSummary(existing.patient_id).then(async (pat) => {
         const bedLabel = `${bed.ward} — Bed ${bed.bed_number}`;
         notifyRoles({
-          roles: ['ward_nurse'],
+          roles: ['nurse'],
           patientId: existing.patient_id,
           type: 'admission',
           title: shouldConfirmNow ? 'Patient Admitted — Bed Occupied' : 'Incoming Ward Admission — Bed Assigned',
@@ -441,7 +492,7 @@ router.put(
 router.put(
   '/:id/confirm-arrival',
   authenticate,
-  authorize('ward_nurse', 'nurse', 'admin', 'super_admin', 'hospital_manager'),
+  authorize('nurse', 'admin', 'super_admin', 'hospital_manager'),
   async (req, res) => {
     const client = await pool.connect();
     try {
@@ -478,13 +529,20 @@ router.put(
         [req.user.id, req.params.id]
       );
 
-      await client.query('COMMIT');
       const updated = updatedRes.rows[0];
+      await keepLinkedConsultationInProgress(
+        client,
+        updated,
+        req.user.id,
+        'Patient ward arrival confirmed — consultation remains In Progress until discharge'
+      );
+
+      await client.query('COMMIT');
 
       resolvePatientSummary(existing.patient_id).then(async (pat) => {
         const bedLabel = bed ? `${bed.ward} — Bed ${bed.bed_number}` : `Bed #${existing.bed_id}`;
         notifyRoles({
-          roles: ['ward_nurse'],
+          roles: ['nurse'],
           patientId: existing.patient_id,
           type: 'admission',
           title: 'Ward Arrival Confirmed',
@@ -522,7 +580,7 @@ router.put(
 );
 
 // PUT discharge patient
-router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nurse', 'super_admin', 'hospital_manager'), async (req, res) => {
+router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'nurse', 'super_admin', 'hospital_manager'), async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -551,9 +609,12 @@ router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nu
     await client.query('COMMIT');
 
     const admRow = admRes.rows[0];
-    resolvePatientSummary(admRow.patient_id).then((pat) => {
+    // Note: intentionally do NOT finalize doctor_consultations or patient_encounters here.
+    // Admission status and consultation status are separate; the doctor completes final
+    // documentation and explicitly finalizes the consultation after discharge.
+    resolvePatientSummary(admRow.patient_id).then(async (pat) => {
       notifyRoles({
-        roles: ['ward_nurse', 'cashier'],
+        roles: ['nurse', 'cashier'],
         patientId: admRow.patient_id,
         type: 'discharge',
         title: 'Inpatient Discharged',
@@ -561,6 +622,22 @@ router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nu
         metadata: { admission_id: admRow.id, bed_id: admRow.bed_id },
         excludeUserId: req.user.id
       }).catch(() => {});
+
+      const targetDocUserId = admRow.admitting_doctor_id
+        ? (await pool.query('SELECT user_id FROM doctors WHERE id = $1 LIMIT 1', [admRow.admitting_doctor_id]).catch(() => ({ rows: [] }))).rows?.[0]?.user_id
+        : admRow.requested_by;
+      if (targetDocUserId) {
+        await notifyUsers({
+          userIds: [targetDocUserId],
+          patientId: admRow.patient_id,
+          type: 'discharge',
+          title: 'Patient Discharged — Ready to Finalize Consultation',
+          message: `${pat.name} has been discharged from inpatient care. You may now complete final clinical documentation and finalize the encounter.`,
+          metadata: { admission_id: admRow.id, encounter_id: admRow.encounter_id || null },
+          excludeUserId: req.user.id
+        }).catch(() => {});
+      }
+
       notifyPatientUser({
         patientId: admRow.patient_id,
         type: 'discharge',
@@ -585,7 +662,7 @@ router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nu
 });
 
 // PUT update admission
-router.put('/:id', authenticate, authorize('admin', 'doctor', 'ward_nurse', 'nurse', 'super_admin', 'hospital_manager'), async (req, res) => {
+router.put('/:id', authenticate, authorize('admin', 'doctor', 'nurse', 'super_admin', 'hospital_manager'), async (req, res) => {
   try {
     const { diagnosis, treatment_plan, bed_id } = req.body;
     const result = await pool.query(

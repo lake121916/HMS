@@ -3,9 +3,14 @@ const jwt = require('jsonwebtoken');
 const pool = require('../config/database');
 const { sendSuccess, sendError, handleAsync } = require('../utils/response');
 const { writeAuditLog } = require('../utils/auditLogger');
+const {
+  getUserAuthzState,
+  invalidateUserCache,
+  emitAuthzUpdated,
+} = require('../services/permissionService');
 
 const ACTOR_ROLES = [
-  'super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'ward_nurse',
+  'super_admin', 'admin', 'receptionist', 'doctor', 'nurse',
   'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'
 ];
 
@@ -23,13 +28,15 @@ const getImageMimeType = (buffer) => {
 };
 
 const generateTokens = (user) => {
+  const authzVersion = Number(user.authz_version || 1);
+  // Intentionally omit static permission lists from JWT so revocations take effect immediately
   const token = jwt.sign(
-    { id: user.id, email: user.email, role: user.role },
+    { id: user.id, email: user.email, role: user.role, authzVersion },
     process.env.JWT_SECRET || 'hms_jwt_secret_alem_ketema_enat_2024_change_in_production',
     { expiresIn: process.env.JWT_EXPIRE || '7d' }
   );
   const refreshToken = jwt.sign(
-    { id: user.id },
+    { id: user.id, authzVersion },
     process.env.JWT_REFRESH_SECRET || 'hms_refresh_secret_alem_ketema_enat_2024_change_in_production',
     { expiresIn: process.env.JWT_REFRESH_EXPIRE || '30d' }
   );
@@ -168,6 +175,7 @@ const login = handleAsync(async (req, res) => {
   }
 
   const mustChangePassword = Boolean(user.must_change_password);
+  const authzState = await getUserAuthzState(user.id, user.role);
   const userData = {
     id: user.id,
     email: user.email,
@@ -175,7 +183,9 @@ const login = handleAsync(async (req, res) => {
     firstName,
     lastName,
     mustChangePassword,
-    profilePhotoUpdatedAt: user.profile_photo_updated_at || null
+    profilePhotoUpdatedAt: user.profile_photo_updated_at || null,
+    permissions: authzState.effectivePermissions,
+    authzVersion: authzState.authzVersion,
   };
 
   sendSuccess(res, { token, refreshToken, user: userData, mustChangePassword }, 'Login successful');
@@ -251,8 +261,22 @@ const refreshToken = handleAsync(async (req, res) => {
     );
     const result = await pool.query('SELECT * FROM users WHERE id = $1', [decoded.id]);
     if (!result.rows.length) return sendError(res, 'User not found', 404);
-    const tokens = generateTokens(result.rows[0]);
-    sendSuccess(res, tokens, 'Token refreshed');
+    const liveUser = result.rows[0];
+    if (!liveUser.is_active) {
+      return sendError(res, 'Your account has been deactivated.', 401);
+    }
+    const tokens = generateTokens(liveUser);
+    const authzState = await getUserAuthzState(liveUser.id, liveUser.role);
+    sendSuccess(
+      res,
+      {
+        ...tokens,
+        permissions: authzState.effectivePermissions,
+        authzVersion: authzState.authzVersion,
+        role: liveUser.role,
+      },
+      'Token refreshed'
+    );
   } catch {
     return sendError(res, 'Invalid refresh token', 401);
   }
@@ -291,10 +315,31 @@ const changePassword = handleAsync(async (req, res) => {
 // ── Change role (super_admin only) ───────────────────────────────────────────
 const changeRole = handleAsync(async (req, res) => {
   const { role } = req.body;
-  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
+  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
   if (!validRoles.includes(role)) return sendError(res, 'Invalid role', 400);
-  await pool.query('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [role, req.params.userId]);
+  await pool.query(
+    'UPDATE users SET role = $1, authz_version = COALESCE(authz_version, 1) + 1, updated_at = NOW() WHERE id = $2',
+    [role, req.params.userId]
+  );
+  invalidateUserCache(req.params.userId);
+  emitAuthzUpdated([req.params.userId], { reason: 'role_changed', role });
   sendSuccess(res, null, 'Role updated successfully');
+});
+
+// ── Live Effective Permissions (for client synchronization) ──────────────────
+const getPermissions = handleAsync(async (req, res) => {
+  const authzState = await getUserAuthzState(req.user.id, req.user.role);
+  if (!authzState.isActive) {
+    return sendError(res, 'Your account has been deactivated.', 401);
+  }
+  sendSuccess(res, {
+    role: authzState.role,
+    authzVersion: authzState.authzVersion,
+    permissions: authzState.effectivePermissions,
+    rolePermissions: authzState.rolePermissions,
+    grants: authzState.grants,
+    denials: authzState.denials,
+  });
 });
 
 // ── Toggle active status ──────────────────────────────────────────────────────
@@ -310,11 +355,12 @@ const toggleActive = handleAsync(async (req, res) => {
   }
 
   const result = await pool.query(
-    'UPDATE users SET is_active = NOT is_active, updated_at = NOW() WHERE id = $1 RETURNING id, email, role, is_active',
+    'UPDATE users SET is_active = NOT is_active, authz_version = COALESCE(authz_version, 1) + 1, updated_at = NOW() WHERE id = $1 RETURNING id, email, role, is_active',
     [req.params.userId]
   );
   if (!result.rows.length) return sendError(res, 'User not found', 404);
   const updated = result.rows[0];
+  invalidateUserCache(updated.id);
 
   if (!updated.is_active) {
     await pool.query(
@@ -341,7 +387,7 @@ const toggleActive = handleAsync(async (req, res) => {
 const demoSwitch = handleAsync(async (req, res) => {
   const { role } = req.body;
   const validRoles = [
-    'super_admin', 'admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse', 'ward_nurse',
+    'super_admin', 'admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse',
     'receptionist', 'cashier', 'lab_technician', 'radiology_technician', 'pharmacist'
   ];
 
@@ -356,7 +402,6 @@ const demoSwitch = handleAsync(async (req, res) => {
     opd_coordinator: 'opd.coordinator@hospital.com',
     doctor: 'doctor@hospital.com',
     nurse: 'nurse@hospital.com',
-    ward_nurse: 'wardnurse@hospital.com',
     receptionist: 'receptionist@hospital.com',
     cashier: 'cashier@hospital.com',
     lab_technician: 'lab@hospital.com',
@@ -471,6 +516,7 @@ const getMe = handleAsync(async (req, res) => {
   const lastName = u.resolved_last_name || '';
   const fullName = `${firstName} ${lastName}`.trim() || u.email.split('@')[0];
 
+  const authzState = await getUserAuthzState(u.id, u.role);
   sendSuccess(res, {
     profile: {
       id: u.id,
@@ -487,6 +533,8 @@ const getMe = handleAsync(async (req, res) => {
       profilePhotoUpdatedAt: u.profile_photo_updated_at || null,
       createdAt: u.created_at,
       lastLogin: u.last_login || null,
+      permissions: authzState.effectivePermissions,
+      authzVersion: authzState.authzVersion,
     }
   });
 });
@@ -499,6 +547,7 @@ module.exports = {
   resetPassword,
   changePassword,
   getMe,
+  getPermissions,
   changeRole,
   toggleActive,
   updateProfilePhoto,

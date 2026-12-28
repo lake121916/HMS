@@ -195,11 +195,10 @@ async function insertTimestampedVital({ patientId, encounterId = null, user, bod
       }
 
       socketService.emitToRole('nurse', 'critical-alert', alertPayload);
-      socketService.emitToRole('ward_nurse', 'critical-alert', alertPayload);
       socketService.emitToRole('admin', 'critical-alert', alertPayload);
 
       await notifyRoles({
-        roles: assignedDoctorUserId ? ['opd_coordinator', 'ward_nurse'] : ['doctor', 'opd_coordinator', 'ward_nurse'],
+        roles: assignedDoctorUserId ? ['opd_coordinator', 'nurse'] : ['doctor', 'opd_coordinator', 'nurse'],
         patientId,
         type: 'alert',
         title: 'Critical Vital Signs Alert',

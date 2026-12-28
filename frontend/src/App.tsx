@@ -73,6 +73,8 @@ const BedsPage = lazyWithRetry(() => import('./pages/BedsPage'));
 const ReportsPage = lazyWithRetry(() => import('./pages/ReportsPage'));
 const AdminPage = lazyWithRetry(() => import('./pages/AdminPage'));
 const RoleDescriptionsPage = lazyWithRetry(() => import('./pages/admin/RoleDescriptionsPage'));
+const SuperAdminDashboardPage = lazyWithRetry(() => import('./pages/admin/SuperAdminDashboardPage'));
+const MedicalDirectorDashboardPage = lazyWithRetry(() => import('./pages/medicalDirector/MedicalDirectorDashboardPage'));
 const CashierDashboard = lazyWithRetry(() => import('./pages/CashierDashboard'));
 const InsurancePage = lazyWithRetry(() => import('./pages/InsurancePage'));
 const BloodBankPage = lazyWithRetry(() => import('./pages/BloodBankPage'));
@@ -120,7 +122,7 @@ const OPDAssignmentAuditPage = lazyWithRetry(() => import('./pages/opd/OPDAssign
 
 // ── Role permission map ──────────────────────────────────────────────────────
 const ALL_PAGES = [
-  'dashboard', 'doctor-dashboard', 'patients', 'doctors', 'appointments',
+  'dashboard', 'super-admin-dashboard', 'medical-director-dashboard', 'doctor-dashboard', 'patients', 'doctors', 'appointments',
   'vitals', 'prescriptions', 'lab-tests', 'admissions', 'invoices', 'payments',
   'reception', 'medicines', 'inventory', 'beds', 'reports', 'admin',
   'departments-admin', 'cashier', 'cashier-dashboard', 'insurance', 'blood-bank', 'audit', 'radiology',
@@ -135,10 +137,11 @@ const ALL_PAGES = [
 ];
 
 const ROLE_PERMISSIONS: Record<string, string[]> = {
-  super_admin: ALL_PAGES,
-  admin: ALL_PAGES,
+  super_admin: ALL_PAGES.filter((p) => p !== 'medical-director-dashboard'),
+  admin: ALL_PAGES.filter((p) => p !== 'super-admin-dashboard' && p !== 'medical-director-dashboard'),
   finance_officer: ['dashboard', 'invoices', 'payments', 'finance-reports', 'reports', 'cashier'],
   hospital_manager: [
+    'medical-director-dashboard',
     'dashboard',
     'queue-management',
     'departments-admin',
@@ -195,8 +198,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   receptionist:     ['dashboard', 'patients', 'visit-history', 'appointments', 'admissions', 'reception', 'reception-workflow', 'vitals', 'queue-management'],
   doctor:           ['dashboard', 'shifts', 'doctor-dashboard', 'patients', 'doctors', 'appointments', 'vitals', 'prescriptions', 'lab-tests', 'admissions', 'radiology', 'consultation', 'medicines', 'queue-management'],
-  nurse:            ['dashboard', 'shifts', 'patients', 'appointments', 'vitals', 'admissions', 'beds', 'triage', 'nurse', 'queue-management'],
-  ward_nurse:       ['dashboard', 'shifts', 'patients', 'admissions', 'beds', 'vitals', 'nurse'],
+  nurse:            ['dashboard', 'shifts', 'patients', 'appointments', 'vitals', 'admissions', 'triage', 'nurse', 'queue-management'],
   lab_technician:   ['dashboard', 'shifts', 'lab-tests', 'lab-dashboard', 'patients'],
   radiology_technician: ['dashboard', 'shifts', 'radiology', 'radiology-technician', 'patients'],
   pharmacist:       ['dashboard', 'shifts', 'prescriptions', 'medicines', 'inventory', 'pharmacy', 'queue-management'],
@@ -363,6 +365,12 @@ function App() {
                 } />
                 <Route path="reports" element={
                   <ProtectedRoute page="reports"><ReportsPage /></ProtectedRoute>
+                } />
+                <Route path="admin/dashboard" element={
+                  <ProtectedRoute page="super-admin-dashboard"><SuperAdminDashboardPage /></ProtectedRoute>
+                } />
+                <Route path="medical-director/dashboard" element={
+                  <ProtectedRoute page="medical-director-dashboard"><MedicalDirectorDashboardPage /></ProtectedRoute>
                 } />
                 <Route path="admin" element={
                   <ProtectedRoute page="admin"><AdminPage /></ProtectedRoute>

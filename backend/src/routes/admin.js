@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const { authenticate, authorize } = require('../middleware/auth');
 const { sendSuccess, sendError, handleAsync } = require('../utils/response');
 const { writeAuditLog } = require('../utils/auditLogger');
+const { invalidateUserCache } = require('../services/permissionService');
 
 // ── Users ────────────────────────────────────────────────────────────────────
 
@@ -156,7 +157,7 @@ router.put('/users/:id', authenticate, authorize('super_admin', 'admin'), handle
     return sendError(res, 'Cannot deactivate your own account', 400);
   }
 
-  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
+  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
   if (role && !validRoles.includes(role)) return sendError(res, 'Invalid role', 400);
 
   let passwordHash = null;
@@ -222,6 +223,9 @@ router.put('/users/:id', authenticate, authorize('super_admin', 'admin'), handle
   }
 
   const statusChanged = targetCheck.rows[0].is_active !== updatedUser.is_active;
+  if (statusChanged || (role && role !== targetCheck.rows[0].role)) {
+    invalidateUserCache(updatedUser.id);
+  }
   await writeAuditLog({
     req,
     res,
@@ -266,6 +270,7 @@ router.delete('/users/:id', authenticate, authorize('super_admin'), handleAsync(
 
   const result = await pool.query('DELETE FROM users WHERE id = $1 RETURNING id, email, role', [req.params.id]);
   if (!result.rows.length) return sendError(res, 'User not found', 404);
+  invalidateUserCache(result.rows[0].id);
 
   await writeAuditLog({
     req,
@@ -353,16 +358,32 @@ router.delete('/departments/:id', authenticate, authorize('super_admin', 'admin'
 // ── Audit Logs ────────────────────────────────────────────────────────────────
 
 router.get('/audit-logs', authenticate, authorize('super_admin'), handleAsync(async (req, res) => {
-  const { limit = 100, offset = 0 } = req.query;
+  const { limit = 100, offset = 0, search, action, user_id, start_date, end_date } = req.query;
+  let where = ' WHERE 1=1';
+  const params = [];
+  let idx = 1;
+  if (action) { where += ` AND al.action ILIKE $${idx++}`; params.push(`%${action}%`); }
+  if (user_id) { where += ` AND al.user_id = $${idx++}`; params.push(parseInt(user_id, 10)); }
+  if (start_date) { where += ` AND al.timestamp >= $${idx++}`; params.push(start_date); }
+  if (end_date) { where += ` AND al.timestamp <= $${idx++}`; params.push(end_date); }
+  if (search) {
+    where += ` AND (al.action ILIKE $${idx} OR al.entity_type ILIKE $${idx} OR COALESCE(u.email,'') ILIKE $${idx} OR COALESCE(al.ip_address,'') ILIKE $${idx})`;
+    params.push(`%${search}%`);
+    idx++;
+  }
   const result = await pool.query(
-    `SELECT al.*, u.email AS user_email
+    `SELECT al.*, u.email AS user_email, u.role AS user_role
      FROM audit_logs al
      LEFT JOIN users u ON al.user_id = u.id
-     ORDER BY al.timestamp DESC LIMIT $1 OFFSET $2`,
-    [limit, offset]
+     ${where}
+     ORDER BY al.timestamp DESC LIMIT $${idx++} OFFSET $${idx++}`,
+    [...params, limit, offset]
   );
-  const countRes = await pool.query('SELECT COUNT(*) FROM audit_logs');
-  res.json({ success: true, data: { logs: result.rows, total: parseInt(countRes.rows[0].count) } });
+  const countRes = await pool.query(
+    `SELECT COUNT(*) FROM audit_logs al LEFT JOIN users u ON al.user_id = u.id${where}`,
+    params
+  );
+  res.json({ success: true, data: { logs: result.rows, total: parseInt(countRes.rows[0].count, 10) } });
 }));
 
 // ── System Stats ──────────────────────────────────────────────────────────────
@@ -419,23 +440,23 @@ router.get('/audit-logs/export', authenticate, authorize('super_admin'), handleA
   let idx = 1;
 
   if (start_date) {
-    query += ` AND al.timestamp >= ${idx++}`;
+    query += ` AND al.timestamp >= $${idx++}`;
     params.push(start_date);
   }
   if (end_date) {
-    query += ` AND al.timestamp <= ${idx++}`;
+    query += ` AND al.timestamp <= $${idx++}`;
     params.push(end_date);
   }
   if (action) {
-    query += ` AND al.action ILIKE ${idx++}`;
+    query += ` AND al.action ILIKE $${idx++}`;
     params.push(`%${action}%`);
   }
   if (entity_type) {
-    query += ` AND al.entity_type ILIKE ${idx++}`;
+    query += ` AND al.entity_type ILIKE $${idx++}`;
     params.push(`%${entity_type}%`);
   }
   if (user_id) {
-    query += ` AND al.user_id = ${idx++}`;
+    query += ` AND al.user_id = $${idx++}`;
     params.push(parseInt(user_id, 10));
   }
 

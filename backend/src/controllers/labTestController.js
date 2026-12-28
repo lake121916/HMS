@@ -223,7 +223,7 @@ exports.uploadLabResult = async (req, res) => {
             socketService.emitToRole('doctor', 'critical-alert', critPayload);
           }
           await notifyRoles({
-            roles: ['nurse', 'ward_nurse'],
+            roles: ['nurse'],
             patientId: info.patient_id,
             type: 'alert',
             title: 'Abnormal Lab Result Alert',

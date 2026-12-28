@@ -1405,7 +1405,11 @@ router.get('/doctor-queue', authenticate,
              COALESCE(v.abnormal_flags, ta.abnormal_flags) AS abnormal_flags,
              ea.doctor_id,
              d.name AS department_name,
-             NULLIF(TRIM(COALESCE(dr.first_name, '') || ' ' || COALESCE(dr.last_name, '')), '') AS doctor_name
+             NULLIF(TRIM(COALESCE(dr.first_name, '') || ' ' || COALESCE(dr.last_name, '')), '') AS doctor_name,
+             adm.id AS active_admission_id,
+             adm.status AS active_admission_status,
+             COALESCE(ab.ward, adm.requested_ward) AS active_admission_ward,
+             ab.bed_number AS active_admission_bed_number
       FROM patient_encounters pe
       JOIN patients p ON p.id = pe.patient_id
       LEFT JOIN LATERAL (
@@ -1422,7 +1426,21 @@ router.get('/doctor-queue', authenticate,
       ) ea ON true
       LEFT JOIN departments d ON d.id = ea.department_id
       LEFT JOIN doctors dr ON dr.id = ea.doctor_id
-      WHERE UPPER(pe.status) IN ('WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR', 'IN_CONSULTATION')
+      LEFT JOIN LATERAL (
+        SELECT a.id, a.status, a.requested_ward, a.bed_id
+        FROM admissions a
+        WHERE (a.encounter_id = pe.id OR a.patient_id = pe.patient_id)
+          AND LOWER(COALESCE(a.status, '')) IN ('requested', 'bed_assigned', 'admitted')
+        ORDER BY a.id ASC LIMIT 1
+      ) adm ON true
+      LEFT JOIN beds ab ON ab.id = adm.bed_id
+      WHERE (
+        UPPER(pe.status) IN ('WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR', 'IN_CONSULTATION')
+        OR (
+          adm.id IS NOT NULL
+          AND UPPER(pe.status) NOT IN ('COMPLETED', 'DISCHARGED', 'CANCELLED', 'PAID', 'NO_SHOW')
+        )
+      )
     `;
 
     const orderBy = `
@@ -1527,6 +1545,97 @@ router.post('/:id/start-consultation', authenticate,
 });
 
 // ══════════════════════════════════════════════════════════════
+// 8b. DOCTOR: SAVE IN-PROGRESS CONSULTATION / PROGRESS NOTES
+// Keeps consultation status 'in_progress' and encounter 'IN_CONSULTATION'
+// so doctors can document ongoing care during hospitalization.
+// ══════════════════════════════════════════════════════════════
+router.post('/:id/save-progress', authenticate,
+  authorize('doctor', 'admin', 'super_admin', 'hospital_manager'), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const enc = await client.query('SELECT * FROM patient_encounters WHERE id = $1 FOR UPDATE', [req.params.id]);
+    if (!enc.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Encounter not found' });
+    }
+
+    const existingConsult = await client.query(
+      'SELECT id, status, doctor_id FROM doctor_consultations WHERE encounter_id = $1',
+      [req.params.id]
+    );
+    if (existingConsult.rows.length && existingConsult.rows[0].status === 'completed') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'This consultation is already finalized and legally locked. To add subsequent notes, submit a clinical addendum.'
+      });
+    }
+
+    const {
+      consultation_notes,
+      diagnosis,
+      icd_code,
+      treatment_plan,
+      follow_up_instructions,
+    } = req.body;
+
+    let doctorId = existingConsult.rows[0]?.doctor_id || req.body.doctor_id || null;
+    if (!doctorId && req.user.role === 'doctor') {
+      const doc = await client.query('SELECT id FROM doctors WHERE user_id = $1 LIMIT 1', [req.user.id]);
+      doctorId = doc.rows[0]?.id || null;
+    }
+
+    const saved = await client.query(
+      `INSERT INTO doctor_consultations
+         (encounter_id, patient_id, doctor_id, consultation_notes, diagnosis, icd_code, treatment_plan, follow_up_instructions, status, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'in_progress', NOW())
+       ON CONFLICT (encounter_id) DO UPDATE SET
+         consultation_notes = COALESCE(EXCLUDED.consultation_notes, doctor_consultations.consultation_notes),
+         diagnosis = COALESCE(EXCLUDED.diagnosis, doctor_consultations.diagnosis),
+         icd_code = COALESCE(EXCLUDED.icd_code, doctor_consultations.icd_code),
+         treatment_plan = COALESCE(EXCLUDED.treatment_plan, doctor_consultations.treatment_plan),
+         follow_up_instructions = COALESCE(EXCLUDED.follow_up_instructions, doctor_consultations.follow_up_instructions),
+         status = 'in_progress',
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        req.params.id,
+        enc.rows[0].patient_id,
+        doctorId,
+        consultation_notes ?? null,
+        diagnosis ?? null,
+        icd_code ?? null,
+        treatment_plan ?? null,
+        follow_up_instructions ?? null,
+      ]
+    );
+
+    const curStatus = String(enc.rows[0].status || '').toUpperCase();
+    if (['WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR', 'SERVICES_ORDERED', 'PENDING_INVESTIGATION'].includes(curStatus)) {
+      await transitionStatus(client, req.params.id, 'IN_CONSULTATION', req.user.id, 'Progress notes saved — consultation remains In Progress');
+    }
+
+    await client.query('COMMIT');
+    res.json({
+      success: true,
+      message: 'Consultation progress notes saved (status remains In Progress).',
+      data: {
+        encounter_id: req.params.id,
+        consultation_status: 'in_progress',
+        consultation: saved.rows[0],
+      },
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Save consultation progress error:', err);
+    res.status(500).json({ success: false, message: 'Server error' });
+  } finally {
+    client.release();
+  }
+});
+
+// ══════════════════════════════════════════════════════════════
 // 9. DOCTOR: COMPLETE CONSULTATION
 // Supports completion destination statuses:
 // - COMPLETED (standard completed)
@@ -1540,8 +1649,41 @@ router.post('/:id/complete-consultation', authenticate,
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const enc = await client.query('SELECT * FROM patient_encounters WHERE id = $1', [req.params.id]);
-    if (!enc.rows.length) return res.status(404).json({ success: false, message: 'Not found' });
+    const enc = await client.query('SELECT * FROM patient_encounters WHERE id = $1 FOR UPDATE', [req.params.id]);
+    if (!enc.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Not found' });
+    }
+
+    // Prevent premature consultation finalization while patient has an active inpatient admission.
+    // Admission status and consultation status stay separate; the consultation remains In Progress
+    // until the inpatient admission is discharged.
+    const activeAdmRes = await client.query(
+      `SELECT a.id, a.status, a.requested_ward, a.bed_id, a.encounter_id, b.ward, b.bed_number
+       FROM admissions a
+       LEFT JOIN beds b ON b.id = a.bed_id
+       WHERE (a.encounter_id = $1 OR a.patient_id = $2)
+         AND LOWER(COALESCE(a.status, '')) IN ('requested', 'bed_assigned', 'admitted')
+       ORDER BY a.id ASC
+       LIMIT 1`,
+      [req.params.id, enc.rows[0].patient_id]
+    );
+    if (activeAdmRes.rows.length > 0) {
+      const activeAdmission = activeAdmRes.rows[0];
+      const admStatusLabel = String(activeAdmission.status || '').replace(/_/g, ' ');
+      const bedLabel = activeAdmission.bed_number
+        ? `, ${activeAdmission.ward || activeAdmission.requested_ward || 'Ward'} Bed ${activeAdmission.bed_number}`
+        : activeAdmission.requested_ward
+        ? `, ${activeAdmission.requested_ward}`
+        : '';
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        code: 'ACTIVE_INPATIENT_ADMISSION',
+        message: `Cannot finalize consultation while the patient has an active inpatient admission (#${activeAdmission.id} — ${admStatusLabel}${bedLabel}). Consultation must remain In Progress until the patient is discharged.`,
+        data: { activeAdmission },
+      });
+    }
 
     const {
       consultation_notes, diagnosis, icd_code, treatment_plan, follow_up_instructions,
@@ -1801,7 +1943,7 @@ router.get('/:id', authenticate, async (req, res) => {
     const allowRadiologyOrders = allowClinicalOrders || role === 'radiology_technician';
 
     // Fetch related records only when role is authorized
-    const [prescriptions, labTests, radOrders, procOrders, billingInfo, history] = await Promise.all([
+    const [prescriptions, labTests, radOrders, procOrders, billingInfo, history, activeAdmQuery] = await Promise.all([
       allowPrescriptions
         ? pool.query(
             `SELECT pr.*, d.first_name||' '||d.last_name AS doctor_name
@@ -1841,8 +1983,22 @@ router.get('/:id', authenticate, async (req, res) => {
          WHERE wsh.entity_type = 'encounter' AND wsh.entity_id = $1
          ORDER BY wsh.created_at ASC`,
         [req.params.id]
-      )
+      ),
+      allowClinicalOrders
+        ? pool.query(
+            `SELECT a.id, a.patient_id, a.encounter_id, a.status, a.requested_ward, a.requested_bed_type,
+                    a.bed_id, a.admission_date, a.discharge_date, b.ward, b.bed_number
+             FROM admissions a
+             LEFT JOIN beds b ON b.id = a.bed_id
+             WHERE (a.encounter_id = $1 OR a.patient_id = $2)
+               AND LOWER(COALESCE(a.status, '')) IN ('requested', 'bed_assigned', 'admitted')
+             ORDER BY a.id ASC
+             LIMIT 1`,
+            [req.params.id, row.patient_id]
+          )
+        : Promise.resolve({ rows: [] })
     ]);
+    const activeAdmission = activeAdmQuery.rows[0] || null;
 
     let scopedEncounter = row;
     if (isAdminOnlyRole) {
@@ -1874,6 +2030,7 @@ router.get('/:id', authenticate, async (req, res) => {
       success: true,
       data: {
         encounter: scopedEncounter,
+        activeAdmission,
         prescriptions: prescriptions.rows,
         labTests: labTests.rows,
         radiologyOrders: radOrders.rows,

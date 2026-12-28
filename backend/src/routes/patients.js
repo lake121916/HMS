@@ -19,7 +19,7 @@ const qrScanLimiter = rateLimit({
 });
 const patientViewRoles = [
   'super_admin', 'admin', 'hospital_manager', 'receptionist',
-  'doctor', 'nurse', 'ward_nurse', 'lab_technician', 'radiology_technician'
+  'doctor', 'nurse', 'lab_technician', 'radiology_technician'
 ];
 
 router.get('/', authenticate, authorize(...patientViewRoles), patientController.getAllPatients);

@@ -82,11 +82,12 @@ const AdmissionsPage: React.FC = () => {
     admission_notes: '',
   });
 
-  // Assign Bed Modal (Ward Nurse)
+  // Assign Bed Modal (Nurse)
   const [assignModalAdm, setAssignModalAdm] = useState<Admission | null>(null);
   const [selectedBedId, setSelectedBedId] = useState('');
   const [assignNotes, setAssignNotes] = useState('');
   const [confirmNowOnAssign, setConfirmNowOnAssign] = useState(true);
+  const [assignSubmitting, setAssignSubmitting] = useState(false);
 
   // Discharge Modal
   const [showDischargeModal, setShowDischargeModal] = useState(false);
@@ -149,7 +150,8 @@ const AdmissionsPage: React.FC = () => {
 
   const handleAssignBed = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!assignModalAdm || !selectedBedId) return;
+    if (!assignModalAdm || !selectedBedId || assignSubmitting) return;
+    setAssignSubmitting(true);
     try {
       await api.put(`/admissions/${assignModalAdm.id}/assign-bed`, {
         bed_id: parseInt(selectedBedId, 10),
@@ -168,6 +170,11 @@ const AdmissionsPage: React.FC = () => {
       fetchAdmissions();
     } catch (err: any) {
       showNotice('error', err.response?.data?.message || 'Failed to assign bed');
+      // Refresh admissions so stale rows (e.g. already admitted elsewhere or double-click) update immediately
+      setAssignModalAdm(null);
+      fetchAdmissions();
+    } finally {
+      setAssignSubmitting(false);
     }
   };
 
@@ -216,7 +223,7 @@ const AdmissionsPage: React.FC = () => {
       <DashboardHeader
         badge="Inpatient Care & Bed Coordination"
         title="Admissions & Ward Workflow"
-        subtitle="Doctor requests admission → Ward Nurse checks bed availability, assigns bed, and confirms admission (Occupied)."
+        subtitle="Doctor requests admission → Nurse checks bed availability, assigns bed, and confirms admission (Occupied)."
         icon={Bed}
         actions={
           <div className="flex items-center gap-2">
@@ -227,7 +234,7 @@ const AdmissionsPage: React.FC = () => {
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
-            {can('admissions:create') && (
+            {can('admissions:create') && user?.role !== 'nurse' && (
               <button
                 onClick={() => {
                   setFormData({
@@ -586,8 +593,8 @@ const AdmissionsPage: React.FC = () => {
                 <button type="button" onClick={() => setAssignModalAdm(null)} className="px-4 py-2 rounded-xl border border-border font-bold">
                   Cancel
                 </button>
-                <button type="submit" disabled={!selectedBedId} className="px-5 py-2 rounded-xl bg-blue-600 disabled:opacity-50 text-white font-bold cursor-pointer">
-                  {confirmNowOnAssign ? 'Assign & Confirm Admission' : 'Reserve & Assign Bed'}
+                <button type="submit" disabled={!selectedBedId || assignSubmitting} className="px-5 py-2 rounded-xl bg-blue-600 disabled:opacity-50 text-white font-bold cursor-pointer">
+                  {assignSubmitting ? 'Saving...' : confirmNowOnAssign ? 'Assign & Confirm Admission' : 'Reserve & Assign Bed'}
                 </button>
               </div>
             </form>

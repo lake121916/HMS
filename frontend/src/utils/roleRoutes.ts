@@ -4,15 +4,14 @@
  */
 
 export const ROLE_DASHBOARD_ROUTES: Record<string, string> = {
-  super_admin: '/dashboard',
+  super_admin: '/admin/dashboard',
   admin: '/dashboard',
-  hospital_manager: '/dashboard',
+  hospital_manager: '/medical-director/dashboard',
   finance_officer: '/finance-reports',
   opd_coordinator: '/opd-dashboard',
   opd_manager: '/opd-dashboard',
   doctor: '/doctor',
   nurse: '/nurse',
-  ward_nurse: '/beds',
   receptionist: '/reception',
   lab_technician: '/lab-dashboard',
   radiology_technician: '/radiology-technician',

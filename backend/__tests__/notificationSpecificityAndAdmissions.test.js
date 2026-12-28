@@ -15,6 +15,7 @@ jest.mock('../src/services/socketService', () => ({
 
 jest.mock('../src/services/billingService', () => ({
   createBillingItem: jest.fn().mockResolvedValue({}),
+  billConsultation: jest.fn().mockResolvedValue({}),
 }));
 
 const pool = require('../src/config/database');
@@ -38,7 +39,8 @@ function buildApp() {
 describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
   const opdToken = signToken({ id: 51, role: 'opd_coordinator', email: 'opd@hospital.com' });
   const doctorToken = signToken({ id: 10, role: 'doctor', email: 'dr.desta@hospital.com' });
-  const wardNurseToken = signToken({ id: 81, role: 'ward_nurse', email: 'wardnurse@hospital.com' });
+  const nurseToken = signToken({ id: 81, role: 'nurse', email: 'nurse@hospital.com' });
+  const managerToken = signToken({ id: 38, role: 'hospital_manager', email: 'manager@hospital.com' });
 
   const app = buildApp();
 
@@ -137,7 +139,7 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
       const s = String(sql);
       if (s.includes('FROM users WHERE id = $1')) {
         const uid = params[0];
-        const role = uid === 10 ? 'doctor' : 'ward_nurse';
+        const role = uid === 10 ? 'doctor' : 'nurse';
         return { rows: [{ id: uid, role, is_active: true }] };
       }
       if (s.includes('SELECT first_name, last_name, user_id FROM patients')) {
@@ -184,23 +186,30 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
       .send({ patient_id: 42, diagnosis: 'Severe Pneumonia', requested_ward: 'Medical Ward A', request_only: true });
     expect(reqRes.statusCode).toBe(201);
 
-    // 2. Ward Nurse assigns bed AND confirms admission immediately -> bed occupied
+    // 2. Nurse assigns bed AND confirms admission immediately -> bed occupied
     const assignRes = await request(app)
       .put('/api/admissions/301/assign-bed')
-      .set('Authorization', `Bearer ${wardNurseToken}`)
+      .set('Authorization', `Bearer ${nurseToken}`)
       .send({ bed_id: 12, confirm_now: true });
     expect(assignRes.statusCode).toBe(200);
     expect(assignRes.body.data.bed.status).toBe('occupied');
 
-    // 3. Ward Nurse marks a bed available -> notifies waiting requesting doctor (user 10)
+    // 3. Nurse cannot manage beds directly (403); Medical Director marks bed available -> notifies waiting requesting doctor (user 10)
+    const nurseBedBlocked = await request(app)
+      .put('/api/beds/12')
+      .set('Authorization', `Bearer ${nurseToken}`)
+      .send({ status: 'available' });
+    expect(nurseBedBlocked.statusCode).toBe(403);
+
     const bedRes = await request(app)
       .put('/api/beds/12')
-      .set('Authorization', `Bearer ${wardNurseToken}`)
+      .set('Authorization', `Bearer ${managerToken}`)
       .send({ status: 'available' });
     expect(bedRes.statusCode).toBe(200);
 
     await new Promise((r) => setTimeout(r, 40));
-    expect(notifiedRolesTargets).toContain('ward_nurse');
+    expect(notifiedRolesTargets).toContain('nurse');
+    expect(notifiedRolesTargets).not.toContain('ward_nurse');
     expect(notifiedRolesTargets).not.toContain('admission_officer');
     expect(notifiedUserIds).toContain(10);
   });
@@ -301,5 +310,180 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
       .send({ patient_id: 530, diagnosis: 'Concurrent race', requested_ward: 'Medical Ward B', request_only: true });
     expect(raceRes.statusCode).toBe(409);
     expect(raceRes.body.code).toBe('DUPLICATE_ACTIVE_ADMISSION');
+  });
+
+  it('blocks consultation finalization while patient has an active inpatient admission', async () => {
+    const mockClient = {
+      query: jest.fn(async (sql) => {
+        const s = String(sql).trim();
+        if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') return { rows: [] };
+        if (s.includes('FROM patient_encounters WHERE id = $1 FOR UPDATE')) {
+          return { rows: [{ id: 210, patient_id: 530, status: 'IN_CONSULTATION', encounter_number: 'ENC-210' }] };
+        }
+        if (s.includes('FROM admissions a') && s.includes("IN ('requested', 'bed_assigned', 'admitted')")) {
+          return {
+            rows: [{
+              id: 1,
+              status: 'admitted',
+              requested_ward: 'General Medical Ward',
+              bed_id: 1,
+              encounter_id: 210,
+              ward: 'General Medical Ward',
+              bed_number: 'G-101',
+            }],
+          };
+        }
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    pool.connect.mockResolvedValue(mockClient);
+    pool.query.mockImplementation(async (sql) => {
+      if (String(sql).includes('FROM users WHERE id = $1')) {
+        return { rows: [{ id: 10, role: 'doctor', is_active: true }] };
+      }
+      return { rows: [] };
+    });
+
+    const res = await request(app)
+      .post('/api/encounters/210/complete-consultation')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({ diagnosis: 'Pneumonia', consultation_notes: 'Trying to finalize while admitted' });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.code).toBe('ACTIVE_INPATIENT_ADMISSION');
+    expect(res.body.message).toMatch(/remain In Progress/i);
+  });
+
+  it('saves progress notes as in_progress during admission, keeps consultation separate on discharge, and allows finalization after discharge', async () => {
+    const executedSql = [];
+    const mockClient = {
+      query: jest.fn(async (sql) => {
+        const s = String(sql).trim();
+        executedSql.push(s);
+        if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') return { rows: [] };
+        if (s.includes('FROM patient_encounters WHERE id = $1 FOR UPDATE')) {
+          return { rows: [{ id: 210, patient_id: 530, status: 'IN_CONSULTATION', encounter_number: 'ENC-210' }] };
+        }
+        if (s.includes('SELECT id, status, doctor_id FROM doctor_consultations')) {
+          return { rows: [{ id: 77, status: 'in_progress', doctor_id: 1 }] };
+        }
+        if (s.includes('SELECT id, status FROM doctor_consultations')) {
+          return { rows: [{ id: 77, status: 'in_progress' }] };
+        }
+        if (s.includes('SELECT id FROM doctors WHERE user_id')) {
+          return { rows: [{ id: 1 }] };
+        }
+        if (s.includes('INSERT INTO doctor_consultations') && s.includes("'in_progress'")) {
+          return { rows: [{ id: 77, encounter_id: 210, patient_id: 530, status: 'in_progress', consultation_notes: 'Day 2 progress note' }] };
+        }
+        if (s.includes('INSERT INTO doctor_consultations') && s.includes("'completed'")) {
+          return { rows: [{ id: 77, encounter_id: 210, patient_id: 530, status: 'completed', diagnosis: 'Recovered Pneumonia' }] };
+        }
+        if (s.includes('FROM admissions WHERE id = $1')) {
+          return { rows: [{ id: 1, patient_id: 530, encounter_id: 210, bed_id: 1, admitting_doctor_id: 1, status: 'admitted' }] };
+        }
+        if (s.includes("UPDATE admissions SET status = 'discharged'")) {
+          return { rows: [{ id: 1, patient_id: 530, encounter_id: 210, bed_id: 1, status: 'discharged' }] };
+        }
+        if (s.includes('FROM admissions a') && s.includes("IN ('requested', 'bed_assigned', 'admitted')")) {
+          return { rows: [] };
+        }
+        if (s.includes('SELECT status FROM patient_encounters WHERE id = $1')) {
+          return { rows: [{ status: 'IN_CONSULTATION' }] };
+        }
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    pool.connect.mockResolvedValue(mockClient);
+    pool.query.mockImplementation(async (sql, params) => {
+      const s = String(sql);
+      if (s.includes('FROM users WHERE id = $1')) {
+        const uid = params[0];
+        return { rows: [{ id: uid, role: uid === 10 ? 'doctor' : 'nurse', is_active: true }] };
+      }
+      if (s.includes('SELECT first_name, last_name, user_id FROM patients')) {
+        return { rows: [{ first_name: 'Abebe', last_name: 'Kebede', user_id: null }] };
+      }
+      if (s.includes('SELECT user_id FROM doctors WHERE id')) {
+        return { rows: [{ user_id: 10 }] };
+      }
+      return { rows: [] };
+    });
+
+    // 1. Save progress notes while admitted -> stays 'in_progress'
+    const saveRes = await request(app)
+      .post('/api/encounters/210/save-progress')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({ consultation_notes: 'Day 2 progress note', diagnosis: 'Pneumonia' });
+    expect(saveRes.statusCode).toBe(200);
+    expect(saveRes.body.data.consultation_status).toBe('in_progress');
+
+    // 2. Discharge patient -> MUST NOT auto-finalize doctor_consultations or patient_encounters
+    executedSql.length = 0;
+    const dischargeRes = await request(app)
+      .put('/api/admissions/1/discharge')
+      .set('Authorization', `Bearer ${nurseToken}`)
+      .send({ discharge_summary: 'Stable on room air' });
+    expect(dischargeRes.statusCode).toBe(200);
+    expect(dischargeRes.body.data.admission.status).toBe('discharged');
+    expect(executedSql.some((s) => s.includes('UPDATE doctor_consultations'))).toBe(false);
+    expect(executedSql.some((s) => s.includes('UPDATE patient_encounters'))).toBe(false);
+
+    // 3. After discharge (no active admission rows) -> doctor can finalize consultation
+    const finalizeRes = await request(app)
+      .post('/api/encounters/210/complete-consultation')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({ diagnosis: 'Recovered Pneumonia', consultation_notes: 'Final summary after discharge' });
+    expect(finalizeRes.statusCode).toBe(200);
+    expect(finalizeRes.body.data.consultation.status).toBe('completed');
+  });
+
+  it('keeps linked consultation in_progress and encounter IN_CONSULTATION when Ward Nurse confirms arrival', async () => {
+    const executedSql = [];
+    const mockClient = {
+      query: jest.fn(async (sql) => {
+        const s = String(sql).trim();
+        executedSql.push(s);
+        if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') return { rows: [] };
+        if (s.includes('FROM admissions WHERE id = $1 FOR UPDATE')) {
+          return { rows: [{ id: 1, patient_id: 530, encounter_id: 210, bed_id: 1, admitting_doctor_id: 1, status: 'bed_assigned' }] };
+        }
+        if (s.includes('UPDATE beds SET status')) {
+          return { rows: [{ id: 1, ward: 'General Medical Ward', bed_number: 'G-101' }] };
+        }
+        if (s.includes('UPDATE admissions')) {
+          return { rows: [{ id: 1, patient_id: 530, encounter_id: 210, bed_id: 1, admitting_doctor_id: 1, status: 'admitted' }] };
+        }
+        if (s.includes('SELECT status FROM patient_encounters WHERE id = $1')) {
+          return { rows: [{ status: 'WAITING_FOR_CONSULTATION' }] };
+        }
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    pool.connect.mockResolvedValue(mockClient);
+    pool.query.mockImplementation(async (sql, params) => {
+      const s = String(sql);
+      if (s.includes('FROM users WHERE id = $1')) {
+        return { rows: [{ id: params[0], role: 'nurse', is_active: true }] };
+      }
+      if (s.includes('SELECT first_name, last_name, user_id FROM patients')) {
+        return { rows: [{ first_name: 'Abebe', last_name: 'Kebede', user_id: null }] };
+      }
+      if (s.includes('SELECT user_id FROM doctors WHERE id')) {
+        return { rows: [{ user_id: 10 }] };
+      }
+      return { rows: [] };
+    });
+
+    const res = await request(app)
+      .put('/api/admissions/1/confirm-arrival')
+      .set('Authorization', `Bearer ${nurseToken}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(executedSql.some((s) => s.includes('INSERT INTO doctor_consultations') && s.includes("'in_progress'"))).toBe(true);
+    expect(executedSql.some((s) => s.includes("UPDATE patient_encounters SET status = 'IN_CONSULTATION'"))).toBe(true);
   });
 });

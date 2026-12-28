@@ -17,6 +17,8 @@ export interface User {
   lastName?: string;
   mustChangePassword?: boolean;
   profilePhotoUpdatedAt?: string | null;
+  permissions?: string[];
+  authzVersion?: number;
 }
 
 export const DEMO_USERS: Record<string, User> = {
@@ -26,7 +28,7 @@ export const DEMO_USERS: Record<string, User> = {
   'opd.coordinator@hospital.com': { id: 882, email: 'opd.coordinator@hospital.com', role: 'opd_coordinator', firstName: 'Tigist', lastName: 'Alemu' },
   'doctor@hospital.com': { id: 4, email: 'doctor@hospital.com', role: 'doctor', firstName: 'Dawit', lastName: 'Mekonnen' },
   'nurse@hospital.com': { id: 18, email: 'nurse@hospital.com', role: 'nurse', firstName: 'Selamawit', lastName: 'Tadesse' },
-  'wardnurse@hospital.com': { id: 81, email: 'wardnurse@hospital.com', role: 'ward_nurse', firstName: 'Birtukan', lastName: 'Girma' },
+  'wardnurse@hospital.com': { id: 81, email: 'wardnurse@hospital.com', role: 'nurse', firstName: 'Birtukan', lastName: 'Girma' },
   'nurse@gmail.com': { id: 7, email: 'nurse@gmail.com', role: 'nurse', firstName: 'Nurse', lastName: 'Bethlehem' },
   'reception@hospital.com': { id: 5, email: 'reception@hospital.com', role: 'receptionist', firstName: 'Tigist', lastName: 'Hailu' },
   'receptionist@hospital.com': { id: 40, email: 'receptionist@hospital.com', role: 'receptionist', firstName: 'Tigist', lastName: 'Hailu' },
@@ -161,6 +163,7 @@ interface AuthContextType {
   user: User | null;
   login: (email: string, password: string) => Promise<User>;
   demoSwitchRole: (role: string) => Promise<User>;
+  refreshPermissions: () => Promise<void>;
   logout: () => void;
   isAuthenticated: boolean;
   loading: boolean;
@@ -190,6 +193,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 firstName: p.firstName || prev.firstName,
                 lastName: p.lastName || prev.lastName,
                 profilePhotoUpdatedAt: p.profilePhotoUpdatedAt ?? prev.profilePhotoUpdatedAt,
+                permissions: Array.isArray(p.permissions) ? p.permissions : prev.permissions,
+                authzVersion: p.authzVersion ?? prev.authzVersion,
               };
               setStoredUser(synced);
               return synced;
@@ -202,6 +207,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setLoading(false);
   }, []);
+
+  const refreshPermissions = async (): Promise<void> => {
+    const token = getAuthToken();
+    if (!token || token === 'demo-token') return;
+    try {
+      const res = await api.get('/auth/permissions');
+      const d = res.data?.data;
+      if (d && Array.isArray(d.permissions)) {
+        setUser(prev => {
+          if (!prev) return prev;
+          const next: User = {
+            ...prev,
+            role: d.role || prev.role,
+            permissions: d.permissions,
+            authzVersion: d.authzVersion ?? prev.authzVersion,
+          };
+          setStoredUser(next);
+          return next;
+        });
+      }
+    } catch {
+      // Ignore transient network errors during background sync
+    }
+  };
+
+  // Re-sync live permissions whenever api.ts detects PERMISSION_REVOKED / AUTHZ_VERSION_STALE
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handler = () => {
+      refreshPermissions();
+    };
+    window.addEventListener('hms:authz-refresh', handler);
+    return () => window.removeEventListener('hms:authz-refresh', handler);
+  }, []);
+
+  // Re-sync live permissions in real time via Socket.IO authz:updated event
+  useEffect(() => {
+    if (!user || getAuthToken() === 'demo-token') return;
+    let mounted = true;
+    let cleanup: (() => void) | undefined;
+    import('../services/socket').then(({ getHospitalSocket }) => {
+      if (!mounted) return;
+      try {
+        const socket = getHospitalSocket(user);
+        if (!socket || typeof socket.on !== 'function') return;
+        const onAuthzUpdate = () => {
+          refreshPermissions();
+        };
+        socket.on('authz:updated', onAuthzUpdate);
+        cleanup = () => {
+          socket?.off('authz:updated', onAuthzUpdate);
+        };
+      } catch {
+        // Non-fatal socket fallback
+      }
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      cleanup?.();
+    };
+  }, [user?.id, user?.role]);
 
   const login = async (email: string, password: string): Promise<User> => {
     try {
@@ -257,7 +323,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, demoSwitchRole, logout, isAuthenticated: !!user, loading, setUser }}>
+    <AuthContext.Provider value={{ user, login, demoSwitchRole, refreshPermissions, logout, isAuthenticated: !!user, loading, setUser }}>
       {children}
     </AuthContext.Provider>
   );

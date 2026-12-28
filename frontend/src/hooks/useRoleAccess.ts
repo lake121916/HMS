@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 // Centralised role-permission matrix
 const PERMISSIONS: Record<string, string[]> = {
   // Patients
-  'patients:view':   ['super_admin','hospital_manager','receptionist','doctor','nurse','ward_nurse','lab_technician','radiology_technician'],
+  'patients:view':   ['super_admin','hospital_manager','receptionist','doctor','nurse','lab_technician','radiology_technician'],
   'patients:create': ['receptionist'],
   'patients:edit':   ['super_admin','receptionist','doctor','nurse'],
   'patients:delete': ['super_admin'],
@@ -41,17 +41,17 @@ const PERMISSIONS: Record<string, string[]> = {
   'lab_tests:delete':        ['super_admin'],
 
   // Admissions
-  'admissions:view':           ['super_admin','hospital_manager','doctor','nurse','ward_nurse','receptionist'],
-  'admissions:create':         ['super_admin','hospital_manager','receptionist','doctor','ward_nurse','nurse'],
-  'admissions:assign_bed':     ['super_admin','hospital_manager','ward_nurse','nurse'],
-  'admissions:confirm_arrival':['super_admin','hospital_manager','ward_nurse','nurse'],
-  'admissions:edit':           ['super_admin','hospital_manager','doctor','ward_nurse','nurse'],
-  'admissions:discharge':      ['super_admin','hospital_manager','doctor','ward_nurse'],
+  'admissions:view':           ['super_admin','hospital_manager','doctor','nurse','receptionist'],
+  'admissions:create':         ['super_admin','hospital_manager','receptionist','doctor','nurse'],
+  'admissions:assign_bed':     ['super_admin','hospital_manager','nurse'],
+  'admissions:confirm_arrival':['super_admin','hospital_manager','nurse'],
+  'admissions:edit':           ['super_admin','hospital_manager','doctor','nurse'],
+  'admissions:discharge':      ['super_admin','hospital_manager','doctor','nurse'],
 
   // Beds
-  'beds:view':   ['super_admin','hospital_manager','nurse','ward_nurse','receptionist','doctor'],
+  'beds:view':   ['super_admin','hospital_manager','nurse','receptionist','doctor'],
   'beds:create': ['super_admin','hospital_manager'],
-  'beds:edit':   ['super_admin','hospital_manager','nurse','ward_nurse'],
+  'beds:edit':   ['super_admin','hospital_manager'],
   'beds:delete': ['super_admin','hospital_manager'],
 
   // Invoices
@@ -103,20 +103,29 @@ const PERMISSIONS: Record<string, string[]> = {
   'reports:revenue':  ['super_admin','hospital_manager','cashier'],
 
   // Admin panel
-  'admin:users':       ['super_admin'],
-  'users:view':        ['super_admin'],
-  'roles:view':        ['super_admin'],
-  'admin:create_staff':['super_admin'],
-  'admin:delete_user': ['super_admin'],
-  'admin:departments': ['super_admin','hospital_manager'],
+  'admin:users':           ['super_admin'],
+  'admin:roles':           ['super_admin'],
+  'users:view':            ['super_admin'],
+  'roles:view':            ['super_admin'],
+  'admin:create_staff':    ['super_admin'],
+  'admin:delete_user':     ['super_admin'],
+  'admin:departments':     ['super_admin','hospital_manager'],
   'admin:system_settings': ['super_admin'],
+  'audit:export':          ['super_admin'],
+  'system:backup':         ['super_admin'],
+  'system:restore':        ['super_admin'],
 };
 
 export const useRoleAccess = () => {
   const { user } = useAuth();
   const role = user?.role || '';
+  const livePermissions = Array.isArray(user?.permissions) ? user.permissions : null;
 
   const can = (permission: string): boolean => {
+    // Prefer server-computed live effective permissions (Role + Grants - Denials)
+    if (livePermissions !== null) {
+      return livePermissions.includes(permission);
+    }
     const allowed = PERMISSIONS[permission];
     if (!allowed) return false;
     return allowed.includes(role);
@@ -125,5 +134,5 @@ export const useRoleAccess = () => {
   const canAny = (...permissions: string[]): boolean =>
     permissions.some(p => can(p));
 
-  return { can, canAny, role };
+  return { can, canAny, role, permissions: livePermissions };
 };

@@ -21,7 +21,7 @@ import {
   User, Users, Lock, PlusCircle, Volume2,
   AlertOctagon, History, FileText, Sparkles, Printer, X,
   Search, Heart, Thermometer, Activity, ArrowRight, BadgeCheck,
-  MessageSquare, ClipboardList, Plus, ZoomIn, ZoomOut, Contrast, Image as ImageIcon, Bed
+  MessageSquare, ClipboardList, Plus, ZoomIn, ZoomOut, Contrast, Image as ImageIcon, Bed, CheckCircle
 } from 'lucide-react';
 import { useClientPagination } from '../components/common/TablePagination';
 
@@ -40,6 +40,10 @@ interface EncounterSummary {
   status: string;
   department_name?: string;
   queue_id?: number;
+  active_admission_id?: number | null;
+  active_admission_status?: string | null;
+  active_admission_ward?: string | null;
+  active_admission_bed_number?: string | null;
 }
 
 interface FullEncounter extends EncounterSummary {
@@ -59,6 +63,7 @@ interface FullEncounter extends EncounterSummary {
   follow_up_instructions?: string;
   consultation_status?: string;
   medical_history?: string;
+  activeAdmission?: any | null;
   prescriptions?: any[];
   labTests?: any[];
   radiologyOrders?: any[];
@@ -508,17 +513,42 @@ const DoctorConsultationPage: React.FC = () => {
     }));
   };
 
-  const saveNoteDraft = () => {
+  const saveNoteDraft = async () => {
     if (!activeEncounter || isFinalized) return;
+    setSubmitting(true);
     try {
-      localStorage.setItem(
-        `hms_consult_draft_${activeEncounter.id}`,
-        JSON.stringify({ consultForm, updatedAt: Date.now() })
-      );
-      showToast('success', 'Consultation note draft saved locally.');
-    } catch {
-      showToast('error', 'Could not save local draft.');
+      await api.post(`/encounters/${activeEncounter.id}/save-progress`, consultForm);
+      try {
+        localStorage.removeItem(`hms_consult_draft_${activeEncounter.id}`);
+      } catch {
+        // Ignore storage cleanup errors
+      }
+      showToast('success', 'Progress notes saved — consultation remains In Progress.');
+      await refreshEncounter();
+      fetchQueue(false);
+    } catch (err: any) {
+      try {
+        localStorage.setItem(
+          `hms_consult_draft_${activeEncounter.id}`,
+          JSON.stringify({ consultForm, updatedAt: Date.now() })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      showToast('error', err.response?.data?.message || 'Could not save notes to server (kept locally).');
+    } finally {
+      setSubmitting(false);
     }
+  };
+
+  const insertProgressNoteEntry = () => {
+    if (isFinalized) return;
+    const stamp = new Date().toLocaleString();
+    const block = `[Progress Note — ${stamp}]:\n`;
+    setConsultForm(f => ({
+      ...f,
+      consultation_notes: f.consultation_notes ? `${f.consultation_notes}\n\n${block}` : block,
+    }));
   };
 
   const syncDiagnosesToForm = (list: { code: string; name: string }[]) => {
@@ -785,6 +815,22 @@ const DoctorConsultationPage: React.FC = () => {
   const isFinalized = activeEncounter?.consultation_status === 'completed' ||
                       activeEncounter?.status === 'completed';
 
+  const activeAdmissionRecord =
+    patientAdmissions.find((a: any) =>
+      ['requested', 'bed_assigned', 'admitted'].includes(String(a.status || '').toLowerCase())
+    ) ||
+    activeEncounter?.activeAdmission ||
+    null;
+  const hasActiveAdmission = Boolean(activeAdmissionRecord);
+  const dischargedAdmissionRecord =
+    !hasActiveAdmission && activeEncounter
+      ? patientAdmissions.find(
+          (a: any) =>
+            String(a.status || '').toLowerCase() === 'discharged' &&
+            (!a.encounter_id || Number(a.encounter_id) === Number(activeEncounter.id))
+        ) || null
+      : null;
+
   // UI-only worklist filter & pagination state
   const [worklistSearch, setWorklistSearch] = useState('');
   const [worklistStatus, setWorklistStatus] = useState<'all' | 'waiting_for_doctor' | 'in_consultation'>('all');
@@ -943,6 +989,13 @@ const DoctorConsultationPage: React.FC = () => {
                       </span>
                       <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                     </div>
+                    {enc.active_admission_status && (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800 whitespace-nowrap">
+                        {enc.active_admission_status === 'admitted'
+                          ? `Admitted${enc.active_admission_bed_number ? ` · ${enc.active_admission_bed_number}` : ''}`
+                          : String(enc.active_admission_status).replace(/_/g, ' ')}
+                      </span>
+                    )}
                     {enc.priority && enc.priority !== 'normal' && (
                       <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${priorityColors[enc.priority]}`}>
                         {enc.priority}
@@ -1032,9 +1085,25 @@ const DoctorConsultationPage: React.FC = () => {
                         {activeEncounter.priority}
                       </span>
                     )}
-                    {isFinalized && (
+                    {isFinalized ? (
                       <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
                         <Lock className="h-3 w-3" /> Finalized
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-semibold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800">
+                        <span className="w-1.5 h-1.5 rounded-full bg-blue-600" /> Consultation: In Progress
+                      </span>
+                    )}
+                    {activeAdmissionRecord && (
+                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                        <Bed className="h-3 w-3" />
+                        Ward: {String(activeAdmissionRecord.status || '').replace(/_/g, ' ')}
+                        {activeAdmissionRecord.bed_number ? ` · Bed ${activeAdmissionRecord.bed_number}` : ''}
+                      </span>
+                    )}
+                    {dischargedAdmissionRecord && !isFinalized && (
+                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-700 border border-slate-300 dark:bg-navy-800 dark:text-slate-300 dark:border-navy-700">
+                        <Bed className="h-3 w-3" /> Ward: Discharged
                       </span>
                     )}
                   </div>
@@ -1058,11 +1127,12 @@ const DoctorConsultationPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={saveNoteDraft}
-                    className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 dark:bg-navy-900 dark:text-slate-200 text-xs font-semibold rounded-xl border border-slate-200/90 dark:border-navy-700 transition shadow-2xs cursor-pointer"
-                    title="Save clinical note draft"
+                    disabled={submitting}
+                    className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 dark:bg-navy-900 dark:text-slate-200 text-xs font-semibold rounded-xl border border-slate-200/90 dark:border-navy-700 transition shadow-2xs cursor-pointer disabled:opacity-60"
+                    title="Save clinical progress notes (keeps consultation In Progress)"
                   >
                     <FileText className="h-3.5 w-3.5 text-slate-600" />
-                    <span>Save Note</span>
+                    <span>{submitting ? 'Saving...' : 'Save Note'}</span>
                   </button>
                 )}
 
@@ -1071,10 +1141,21 @@ const DoctorConsultationPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={completeConsultation}
-                      disabled={submitting || !consultForm.diagnosis}
-                      className="flex items-center gap-1.5 pl-4 pr-3 py-2 text-primary-foreground text-xs font-semibold hover:bg-primary/90 disabled:opacity-60 transition cursor-pointer"
+                      disabled={submitting || !consultForm.diagnosis || hasActiveAdmission}
+                      title={
+                        hasActiveAdmission
+                          ? 'Cannot finalize consultation while the patient has an active inpatient admission. Discharge the patient first.'
+                          : undefined
+                      }
+                      className="flex items-center gap-1.5 pl-4 pr-3 py-2 text-primary-foreground text-xs font-semibold hover:bg-primary/90 disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                     >
-                      <span>{submitting ? 'Finalizing...' : 'Complete Consultation'}</span>
+                      <span>
+                        {submitting
+                          ? 'Finalizing...'
+                          : hasActiveAdmission
+                          ? 'Discharge Required to Finalize'
+                          : 'Complete Consultation'}
+                      </span>
                     </button>
                   ) : (
                     <button
@@ -1304,6 +1385,47 @@ const DoctorConsultationPage: React.FC = () => {
             {/* 1. CONSULTATION TAB */}
             {activeTab === 'consult' && (
               <div className="space-y-4">
+                {/* Active Inpatient Admission Guard Notice */}
+                {!isFinalized && hasActiveAdmission && activeAdmissionRecord && (
+                  <div className="p-3.5 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-xl flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Bed className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                      <div>
+                        <h4 className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                          Inpatient Admission Active — Consultation Remains In Progress
+                        </h4>
+                        <p className="text-[11px] text-indigo-800/90 dark:text-indigo-300 mt-0.5">
+                          Admission #{activeAdmissionRecord.id} is{' '}
+                          <span className="font-semibold uppercase">
+                            {String(activeAdmissionRecord.status || '').replace(/_/g, ' ')}
+                          </span>
+                          {activeAdmissionRecord.ward || activeAdmissionRecord.requested_ward
+                            ? ` (${activeAdmissionRecord.ward || activeAdmissionRecord.requested_ward}${activeAdmissionRecord.bed_number ? ` · Bed ${activeAdmissionRecord.bed_number}` : ''})`
+                            : ''}
+                          . Continue documenting progress notes, prescribing medications, and ordering investigations. Finalizing this encounter is locked until the patient is discharged from the ward.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('admission')}
+                      className="px-3 py-1.5 bg-white dark:bg-navy-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 rounded-lg text-[11px] font-bold transition shrink-0 cursor-pointer hover:bg-indigo-100/60"
+                    >
+                      View Admission
+                    </button>
+                  </div>
+                )}
+
+                {/* Discharged Inpatient Ready-to-Finalize Notice */}
+                {!isFinalized && dischargedAdmissionRecord && (
+                  <div className="p-3 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center gap-2.5">
+                    <CheckCircle className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <p className="text-[11px] text-emerald-900 dark:text-emerald-200">
+                      <span className="font-bold">Patient discharged from ward</span> (Admission #{dischargedAdmissionRecord.id}). Complete final clinical documentation and click <span className="font-semibold">Complete Consultation</span> to finalize the encounter.
+                    </p>
+                  </div>
+                )}
+
                 {/* Finalized Notice */}
                 {isFinalized && (
                   <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-xl flex items-center justify-between gap-3">
@@ -1477,13 +1599,24 @@ const DoctorConsultationPage: React.FC = () => {
                         <span>Assessment {isFinalized && '(Locked)'}</span>
                       </h3>
                       {!isFinalized && (
-                        <button
-                          type="button"
-                          onClick={insertSoapTemplate}
-                          className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-                        >
-                          + SOAP Template
-                        </button>
+                        <div className="flex items-center gap-2.5">
+                          {hasActiveAdmission && (
+                            <button
+                              type="button"
+                              onClick={insertProgressNoteEntry}
+                              className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                            >
+                              + Progress Note
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={insertSoapTemplate}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            + SOAP Template
+                          </button>
+                        </div>
                       )}
                     </div>
                     <div className="rounded-xl border border-slate-200/90 dark:border-navy-800 bg-white dark:bg-navy-950 p-3 flex flex-col gap-1 focus-within:ring-2 focus-within:ring-primary/25 focus-within:border-primary">

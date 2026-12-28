@@ -438,11 +438,17 @@ router.post('/', authenticate, authorize('doctor', 'super_admin', 'admin'), pres
       ]);
     }
 
-    // Update encounter status
+    // Update encounter status (keep 'in_consultation' when patient has an active inpatient admission)
     if (encounter_id) {
       await pool.query(
         `UPDATE patient_encounters SET status = 'services_ordered', updated_at = NOW()
-         WHERE id = $1 AND status = 'in_consultation'`,
+         WHERE id = $1
+           AND LOWER(status) = 'in_consultation'
+           AND NOT EXISTS (
+             SELECT 1 FROM admissions a
+             WHERE (a.encounter_id = patient_encounters.id OR a.patient_id = patient_encounters.patient_id)
+               AND LOWER(COALESCE(a.status, '')) IN ('requested', 'bed_assigned', 'admitted')
+           )`,
         [encounter_id]
       );
     }

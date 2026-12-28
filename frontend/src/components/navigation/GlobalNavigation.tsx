@@ -20,6 +20,8 @@ import { getDashboardRouteForRole } from '../../utils/roleRoutes';
 import CriticalAlertChimeModal from '../CriticalAlertChimeModal';
 import ProfileAvatar from '../ProfileAvatar';
 import HospitalLogo from '../HospitalLogo';
+import { SuperAdminSidebar } from './SuperAdminSidebar';
+import { MedicalDirectorSidebar } from './MedicalDirectorSidebar';
 import api from '../../services/api';
 import { getHospitalSocket } from '../../services/socket';
 import { getUserDisplayName, getUserInitials } from '../../utils/format';
@@ -342,7 +344,6 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
         return '/payments';
       case 'admission':
       case 'discharge':
-        if (role === 'ward_nurse') return '/beds';
         return '/admissions';
       case 'system':
       case 'alert':
@@ -385,7 +386,6 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     if (role === 'doctor') return 'Doctor';
     if (role === 'nurse') return 'Nurse';
     if (role === 'admission_officer') return 'Admission Officer';
-    if (role === 'ward_nurse') return 'Ward Nurse';
     if (role === 'pharmacist') return 'Pharmacist';
     if (role === 'lab_technician') return 'Lab Technician';
     if (role === 'radiology_technician') return 'Radiology Technician';
@@ -435,24 +435,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
         return [
           { id: 'nurse_dashboard', name: 'Dashboard', href: '/nurse', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'vitals', name: 'Vital Signs & Triage', href: '/vitals', icon: Activity, group: 'Daily Workbench', permission: 'vitals:view', translationKey: 'nav.vitals' },
-          { id: 'beds', name: 'Ward & Bed Management', href: '/beds', icon: Bed, group: 'Records & Schedule', permission: 'beds:view', translationKey: 'nav.beds' },
-          { id: 'admissions', name: 'Inpatient Admissions', href: '/admissions', icon: Bed, group: 'Records & Schedule', permission: 'admissions:view', translationKey: 'nav.admissions' },
-          { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
-        ];
-
-      case 'admission_officer':
-        return [
-          { id: 'admission_dashboard', name: 'Dashboard', href: '/admissions', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
-          { id: 'beds', name: 'Bed Availability & Assignment', href: '/beds', icon: Bed, group: 'Daily Workbench', permission: 'beds:view', translationKey: 'nav.beds' },
-          { id: 'patients', name: 'Patient Records', href: '/patients', icon: Users, group: 'Records & Schedule', permission: 'patients:view', translationKey: 'nav.patients' },
-          { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
-        ];
-
-      case 'ward_nurse':
-        return [
-          { id: 'ward_dashboard', name: 'Dashboard', href: '/beds', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
-          { id: 'admissions', name: 'Ward Arrivals & Admissions', href: '/admissions', icon: Bed, group: 'Daily Workbench', permission: 'admissions:view', translationKey: 'nav.admissions' },
-          { id: 'vitals', name: 'Vital Signs', href: '/vitals', icon: Activity, group: 'Records & Schedule', permission: 'vitals:view', translationKey: 'nav.vitals' },
+          { id: 'admissions', name: 'Inpatient Admissions', href: '/admissions', icon: Bed, group: 'Daily Workbench', permission: 'admissions:view', translationKey: 'nav.admissions' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 
@@ -581,6 +564,26 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     pathname === href || (href !== '/' && pathname.startsWith(`${href}/`));
 
   const renderNavLinks = (isDrawer = false) => {
+    if (user?.role === 'super_admin') {
+      return (
+        <SuperAdminSidebar
+          isCollapsed={isCollapsed}
+          isDrawer={isDrawer}
+          onNavigate={() => setSidebarOpen(false)}
+          onLogout={() => { logout(); navigate('/login'); }}
+        />
+      );
+    }
+    if (user?.role === 'hospital_manager') {
+      return (
+        <MedicalDirectorSidebar
+          isCollapsed={isCollapsed}
+          isDrawer={isDrawer}
+          onNavigate={() => setSidebarOpen(false)}
+          onLogout={() => { logout(); navigate('/login'); }}
+        />
+      );
+    }
     let lastGroup = '';
 
     return (

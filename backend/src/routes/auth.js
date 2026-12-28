@@ -51,6 +51,8 @@ router.post(
 
 router.get('/me', authenticate, authController.getMe);
 
+router.get('/permissions', authenticate, authController.getPermissions);
+
 router.post('/logout', authenticate, authController.logout);
 
 router.put('/profile-photo', authenticate, (req, res, next) => {
@@ -90,7 +92,7 @@ router.post(
     body('email').isEmail().withMessage('Valid email is required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
     body('role')
-      .isIn(['admin', 'receptionist', 'doctor', 'nurse', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'])
+      .isIn(['admin', 'receptionist', 'doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'])
       .withMessage('Invalid staff role'),
   ],
   validate,
