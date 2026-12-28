@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
-const { notifyRoles } = require('../services/notificationService');
+const { notifyBedAvailableForPendingRequests } = require('../services/bedWaitlistNotifier');
 
 // GET all beds
 router.get('/', authenticate, async (req, res) => {
@@ -54,8 +54,8 @@ router.post('/', authenticate, authorize('admin', 'super_admin', 'hospital_manag
   }
 });
 
-// PUT update bed — Ward Nurse / Admission Officer / Nurse / Admin
-router.put('/:id', authenticate, authorize('admin', 'super_admin', 'ward_nurse', 'admission_officer', 'nurse', 'hospital_manager'), async (req, res) => {
+// PUT update bed — Ward Nurse / Nurse / Admin
+router.put('/:id', authenticate, authorize('admin', 'super_admin', 'ward_nurse', 'nurse', 'hospital_manager'), async (req, res) => {
   try {
     const { status, ward, bed_number, bed_type, daily_rate } = req.body;
     const prevRes = await pool.query('SELECT status, ward, bed_number FROM beds WHERE id = $1', [req.params.id]);
@@ -76,14 +76,7 @@ router.put('/:id', authenticate, authorize('admin', 'super_admin', 'ward_nurse',
     const updated = result.rows[0];
 
     if (status === 'available' && prev.status !== 'available') {
-      notifyRoles({
-        roles: ['admission_officer'],
-        type: 'admission',
-        title: 'Ward Bed Ready & Available',
-        message: `${updated.ward} — Bed ${updated.bed_number} is now marked available for assignment.`,
-        metadata: { bed_id: updated.id, ward: updated.ward, bed_number: updated.bed_number },
-        excludeUserId: req.user.id,
-      }).catch(() => {});
+      notifyBedAvailableForPendingRequests(updated, req.user.id).catch(() => {});
     }
 
     res.json({ success: true, data: { bed: updated } });

@@ -196,7 +196,6 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   receptionist:     ['dashboard', 'patients', 'visit-history', 'appointments', 'admissions', 'reception', 'reception-workflow', 'vitals', 'queue-management'],
   doctor:           ['dashboard', 'shifts', 'doctor-dashboard', 'patients', 'doctors', 'appointments', 'vitals', 'prescriptions', 'lab-tests', 'admissions', 'radiology', 'consultation', 'medicines', 'queue-management'],
   nurse:            ['dashboard', 'shifts', 'patients', 'appointments', 'vitals', 'admissions', 'beds', 'triage', 'nurse', 'queue-management'],
-  admission_officer:['dashboard', 'shifts', 'patients', 'admissions', 'beds', 'appointments'],
   ward_nurse:       ['dashboard', 'shifts', 'patients', 'admissions', 'beds', 'vitals', 'nurse'],
   lab_technician:   ['dashboard', 'shifts', 'lab-tests', 'lab-dashboard', 'patients'],
   radiology_technician: ['dashboard', 'shifts', 'radiology', 'radiology-technician', 'patients'],

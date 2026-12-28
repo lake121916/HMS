@@ -3,6 +3,7 @@ const router = express.Router();
 const pool = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { notifyRoles, notifyUsers, notifyPatientUser, resolvePatientSummary } = require('../services/notificationService');
+const { notifyBedAvailableForPendingRequests } = require('../services/bedWaitlistNotifier');
 
 // GET all admissions (including requested, bed_assigned, admitted, discharged)
 router.get('/', authenticate, async (req, res) => {
@@ -100,12 +101,12 @@ router.get('/:id', authenticate, async (req, res) => {
 });
 
 // POST create admission / admission request
-// - Doctor creates admission request ('requested') -> notifies admission_officer
-// - Admission Officer / Admin assigning a bed directly -> reserves bed ('bed_assigned') & notifies ward_nurse
+// - Doctor creates admission request ('requested') -> notifies ward_nurse directly
+// - Ward Nurse / Admin assigning a bed directly -> reserves bed ('bed_assigned') or admits immediately
 router.post(
   '/',
   authenticate,
-  authorize('admin', 'doctor', 'admission_officer', 'ward_nurse', 'receptionist', 'super_admin', 'nurse', 'hospital_manager'),
+  authorize('admin', 'doctor', 'ward_nurse', 'receptionist', 'super_admin', 'nurse', 'hospital_manager'),
   async (req, res) => {
     const client = await pool.connect();
     try {
@@ -162,11 +163,11 @@ router.post(
 
         resolvePatientSummary(patient_id).then((pat) => {
           notifyRoles({
-            roles: ['admission_officer'],
+            roles: ['ward_nurse'],
             patientId: patient_id,
             type: priority === 'emergency' || priority === 'urgent' ? 'alert' : 'admission',
             title: 'New Admission Request from Doctor',
-            message: `${pat.name} requires inpatient admission${requested_ward ? ` (${requested_ward})` : ''}${diagnosis ? ` — ${diagnosis}` : ''}. Process bed allocation.`,
+            message: `${pat.name} requires inpatient admission${requested_ward ? ` (${requested_ward})` : ''}${diagnosis ? ` — ${diagnosis}` : ''}. Check bed availability and assign a bed.`,
             metadata: { admission_id: created.id, priority, requested_ward },
             excludeUserId: req.user.id,
           }).catch(() => {});
@@ -175,7 +176,7 @@ router.post(
         return res.status(201).json({ success: true, data: { admission: created } });
       }
 
-      // Direct bed assignment path (Admission Officer / Admin)
+      // Direct bed assignment path (Ward Nurse / Admin)
       if (bed_id) {
         const bedCheck = await client.query('SELECT id, ward, bed_number, status FROM beds WHERE id = $1 FOR UPDATE', [bed_id]);
         if (!bedCheck.rows.length) {
@@ -256,16 +257,16 @@ router.post(
   }
 );
 
-// PUT /api/admissions/:id/assign-bed — Admission Officer processes request, checks/reserves & assigns bed
+// PUT /api/admissions/:id/assign-bed — Ward Nurse checks bed availability, assigns bed, and optionally confirms admission immediately
 router.put(
   '/:id/assign-bed',
   authenticate,
-  authorize('admission_officer', 'admin', 'super_admin', 'hospital_manager'),
+  authorize('ward_nurse', 'nurse', 'admin', 'super_admin', 'hospital_manager'),
   async (req, res) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const { bed_id, notes } = req.body;
+      const { bed_id, notes, confirm_now = false } = req.body;
       if (!bed_id) {
         await client.query('ROLLBACK');
         return res.status(400).json({ success: false, message: 'bed_id is required' });
@@ -298,16 +299,32 @@ router.put(
         await client.query(`UPDATE beds SET status = 'available', updated_at = NOW() WHERE id = $1 AND status = 'reserved'`, [existing.bed_id]);
       }
 
-      await client.query(`UPDATE beds SET status = 'reserved', updated_at = NOW() WHERE id = $1`, [bed_id]);
+      const shouldConfirmNow = Boolean(confirm_now);
+      const nextBedStatus = shouldConfirmNow ? 'occupied' : 'reserved';
+      const nextAdmStatus = shouldConfirmNow ? 'admitted' : 'bed_assigned';
+
+      await client.query(`UPDATE beds SET status = $1, updated_at = NOW() WHERE id = $2`, [nextBedStatus, bed_id]);
       const updatedRes = await client.query(
-        `UPDATE admissions
-         SET bed_id = $1,
-             status = 'bed_assigned',
-             processed_by = $2,
-             processed_at = NOW(),
-             admission_notes = COALESCE($3, admission_notes),
-             updated_at = NOW()
-         WHERE id = $4 RETURNING *`,
+        shouldConfirmNow
+          ? `UPDATE admissions
+             SET bed_id = $1,
+                 status = 'admitted',
+                 admission_date = NOW(),
+                 processed_by = $2,
+                 processed_at = NOW(),
+                 arrival_confirmed_by = $2,
+                 arrival_confirmed_at = NOW(),
+                 admission_notes = COALESCE($3, admission_notes),
+                 updated_at = NOW()
+             WHERE id = $4 RETURNING *`
+          : `UPDATE admissions
+             SET bed_id = $1,
+                 status = 'bed_assigned',
+                 processed_by = $2,
+                 processed_at = NOW(),
+                 admission_notes = COALESCE($3, admission_notes),
+                 updated_at = NOW()
+             WHERE id = $4 RETURNING *`,
         [bed_id, req.user.id, notes || null, req.params.id]
       );
 
@@ -320,39 +337,44 @@ router.put(
           roles: ['ward_nurse'],
           patientId: existing.patient_id,
           type: 'admission',
-          title: 'Incoming Ward Admission — Bed Assigned',
-          message: `${pat.name} assigned to ${bedLabel}. Prepare room and confirm patient arrival.`,
-          metadata: { admission_id: updated.id, bed_id: bed.id, ward: bed.ward, bed_number: bed.bed_number },
+          title: shouldConfirmNow ? 'Patient Admitted — Bed Occupied' : 'Incoming Ward Admission — Bed Assigned',
+          message: shouldConfirmNow
+            ? `${pat.name} admitted directly to ${bedLabel}; bed is now occupied.`
+            : `${pat.name} assigned to ${bedLabel}. Prepare room and confirm patient arrival.`,
+          metadata: { admission_id: updated.id, bed_id: bed.id, ward: bed.ward, bed_number: bed.bed_number, status: nextAdmStatus },
           excludeUserId: req.user.id,
         }).catch(() => {});
 
-        // Notify ONLY the admitting doctor if recorded
-        if (existing.admitting_doctor_id) {
-          const docUser = await pool.query('SELECT user_id FROM doctors WHERE id = $1 LIMIT 1', [existing.admitting_doctor_id]).catch(() => ({ rows: [] }));
-          const docUserId = docUser.rows?.[0]?.user_id;
-          if (docUserId) {
-            await notifyUsers({
-              userIds: [docUserId],
-              patientId: existing.patient_id,
-              type: 'admission',
-              title: 'Admission Bed Reserved',
-              message: `${pat.name} has been reserved in ${bedLabel}.`,
-              metadata: { admission_id: updated.id, bed_id: bed.id },
-              excludeUserId: req.user.id,
-            }).catch(() => {});
-          }
+        // Notify ONLY the admitting/requesting doctor if recorded
+        const targetDoctorUserId = existing.admitting_doctor_id
+          ? (await pool.query('SELECT user_id FROM doctors WHERE id = $1 LIMIT 1', [existing.admitting_doctor_id]).catch(() => ({ rows: [] }))).rows?.[0]?.user_id
+          : existing.requested_by;
+        if (targetDoctorUserId) {
+          await notifyUsers({
+            userIds: [targetDoctorUserId],
+            patientId: existing.patient_id,
+            type: 'admission',
+            title: shouldConfirmNow ? 'Patient Admitted to Ward' : 'Admission Bed Assigned',
+            message: shouldConfirmNow
+              ? `${pat.name} has been admitted to ${bedLabel} (bed occupied).`
+              : `${pat.name} has been assigned to ${bedLabel}.`,
+            metadata: { admission_id: updated.id, bed_id: bed.id, status: nextAdmStatus },
+            excludeUserId: req.user.id,
+          }).catch(() => {});
         }
 
         notifyPatientUser({
           patientId: existing.patient_id,
           type: 'admission',
-          title: 'Hospital Bed Assigned',
-          message: `Bed assigned for your admission: ${bedLabel}.`,
+          title: shouldConfirmNow ? 'Admitted to Hospital Ward' : 'Hospital Bed Assigned',
+          message: shouldConfirmNow
+            ? `You have been admitted to ${bedLabel}.`
+            : `Bed assigned for your admission: ${bedLabel}.`,
           metadata: { admission_id: updated.id, bed_id: bed.id },
         }).catch(() => {});
       }).catch(() => {});
 
-      res.json({ success: true, data: { admission: updated, bed } });
+      res.json({ success: true, data: { admission: updated, bed: { ...bed, status: nextBedStatus } } });
     } catch (error) {
       await client.query('ROLLBACK');
       console.error('Error assigning bed:', error);
@@ -384,7 +406,7 @@ router.put(
       }
       if (!existing.bed_id) {
         await client.query('ROLLBACK');
-        return res.status(400).json({ success: false, message: 'Cannot confirm ward arrival before Admission Officer assigns a bed.' });
+        return res.status(400).json({ success: false, message: 'Cannot confirm ward arrival before a Ward Nurse assigns a bed.' });
       }
 
       const bedUpd = await client.query(
@@ -410,7 +432,7 @@ router.put(
       resolvePatientSummary(existing.patient_id).then(async (pat) => {
         const bedLabel = bed ? `${bed.ward} — Bed ${bed.bed_number}` : `Bed #${existing.bed_id}`;
         notifyRoles({
-          roles: ['admission_officer'],
+          roles: ['ward_nurse'],
           patientId: existing.patient_id,
           type: 'admission',
           title: 'Ward Arrival Confirmed',
@@ -465,8 +487,13 @@ router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nu
     );
 
     const nextBedStatus = mark_cleaning ? 'cleaning' : 'available';
+    let freedBed = null;
     if (admRes.rows[0].bed_id) {
-      await client.query(`UPDATE beds SET status = $1, updated_at = NOW() WHERE id = $2`, [nextBedStatus, admRes.rows[0].bed_id]);
+      const freedRes = await client.query(
+        `UPDATE beds SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+        [nextBedStatus, admRes.rows[0].bed_id]
+      );
+      freedBed = freedRes.rows?.[0] || null;
     }
 
     await client.query('COMMIT');
@@ -474,7 +501,7 @@ router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nu
     const admRow = admRes.rows[0];
     resolvePatientSummary(admRow.patient_id).then((pat) => {
       notifyRoles({
-        roles: ['ward_nurse', 'admission_officer', 'cashier'],
+        roles: ['ward_nurse', 'cashier'],
         patientId: admRow.patient_id,
         type: 'discharge',
         title: 'Inpatient Discharged',
@@ -491,6 +518,10 @@ router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nu
       }).catch(() => {});
     }).catch(() => {});
 
+    if (freedBed && nextBedStatus === 'available') {
+      notifyBedAvailableForPendingRequests(freedBed, req.user.id).catch(() => {});
+    }
+
     res.json({ success: true, data: { admission: result.rows[0] } });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -502,7 +533,7 @@ router.put('/:id/discharge', authenticate, authorize('admin', 'doctor', 'ward_nu
 });
 
 // PUT update admission
-router.put('/:id', authenticate, authorize('admin', 'doctor', 'admission_officer', 'ward_nurse', 'nurse', 'super_admin', 'hospital_manager'), async (req, res) => {
+router.put('/:id', authenticate, authorize('admin', 'doctor', 'ward_nurse', 'nurse', 'super_admin', 'hospital_manager'), async (req, res) => {
   try {
     const { diagnosis, treatment_plan, bed_id } = req.body;
     const result = await pool.query(

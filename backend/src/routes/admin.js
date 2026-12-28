@@ -156,7 +156,7 @@ router.put('/users/:id', authenticate, authorize('super_admin', 'admin'), handle
     return sendError(res, 'Cannot deactivate your own account', 400);
   }
 
-  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'admission_officer', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
+  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
   if (role && !validRoles.includes(role)) return sendError(res, 'Invalid role', 400);
 
   let passwordHash = null;

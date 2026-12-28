@@ -5,7 +5,7 @@ const { sendSuccess, sendError, handleAsync } = require('../utils/response');
 const { writeAuditLog } = require('../utils/auditLogger');
 
 const ACTOR_ROLES = [
-  'super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'admission_officer', 'ward_nurse',
+  'super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'ward_nurse',
   'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'
 ];
 
@@ -291,7 +291,7 @@ const changePassword = handleAsync(async (req, res) => {
 // ── Change role (super_admin only) ───────────────────────────────────────────
 const changeRole = handleAsync(async (req, res) => {
   const { role } = req.body;
-  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'admission_officer', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
+  const validRoles = ['super_admin', 'admin', 'receptionist', 'doctor', 'nurse', 'ward_nurse', 'lab_technician', 'radiology_technician', 'pharmacist', 'cashier', 'hospital_manager', 'opd_coordinator'];
   if (!validRoles.includes(role)) return sendError(res, 'Invalid role', 400);
   await pool.query('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [role, req.params.userId]);
   sendSuccess(res, null, 'Role updated successfully');
@@ -341,7 +341,7 @@ const toggleActive = handleAsync(async (req, res) => {
 const demoSwitch = handleAsync(async (req, res) => {
   const { role } = req.body;
   const validRoles = [
-    'super_admin', 'admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse', 'admission_officer', 'ward_nurse',
+    'super_admin', 'admin', 'hospital_manager', 'opd_coordinator', 'doctor', 'nurse', 'ward_nurse',
     'receptionist', 'cashier', 'lab_technician', 'radiology_technician', 'pharmacist'
   ];
 
@@ -356,7 +356,6 @@ const demoSwitch = handleAsync(async (req, res) => {
     opd_coordinator: 'opd.coordinator@hospital.com',
     doctor: 'doctor@hospital.com',
     nurse: 'nurse@hospital.com',
-    admission_officer: 'admission@hospital.com',
     ward_nurse: 'wardnurse@hospital.com',
     receptionist: 'receptionist@hospital.com',
     cashier: 'cashier@hospital.com',

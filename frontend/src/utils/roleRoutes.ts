@@ -12,7 +12,6 @@ export const ROLE_DASHBOARD_ROUTES: Record<string, string> = {
   opd_manager: '/opd-dashboard',
   doctor: '/doctor',
   nurse: '/nurse',
-  admission_officer: '/admissions',
   ward_nurse: '/beds',
   receptionist: '/reception',
   lab_technician: '/lab-dashboard',

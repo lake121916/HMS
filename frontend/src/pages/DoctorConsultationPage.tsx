@@ -208,7 +208,7 @@ const DoctorConsultationPage: React.FC = () => {
   const [radZoom, setRadZoom] = useState(1);
   const [radInvert, setRadInvert] = useState(false);
 
-  // Doctor -> Admission Officer Inpatient Admission Request State
+  // Doctor -> Ward Nurse Inpatient Admission Request State
   const [admissionSubmitting, setAdmissionSubmitting] = useState(false);
   const [admissionReqForm, setAdmissionReqForm] = useState({
     requested_ward: 'General Medical Ward',
@@ -237,7 +237,7 @@ const DoctorConsultationPage: React.FC = () => {
       });
       setAdmissionReqForm((prev) => ({ ...prev, admission_notes: '' }));
       await fetchPatientAdmissions(activeEncounter.patient_id);
-      showToast('success', 'Inpatient admission request sent to Admission Officer.');
+      showToast('success', 'Inpatient admission request sent to Ward Nurse.');
     } catch (err: any) {
       showToast('error', err.response?.data?.message || 'Failed to submit admission request');
     } finally {
@@ -1954,7 +1954,7 @@ const DoctorConsultationPage: React.FC = () => {
                     <Bed className="h-4 w-4 text-primary" /> Request Inpatient Admission
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-                    Submit an inpatient admission request to the Admission Officer for bed reservation &amp; allocation.
+                    Submit an inpatient admission request to the Ward Nurse for bed check, assignment &amp; admission confirmation.
                   </p>
 
                   <form onSubmit={submitAdmissionRequest} className="space-y-3 text-xs">

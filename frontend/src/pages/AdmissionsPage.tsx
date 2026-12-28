@@ -81,10 +81,11 @@ const AdmissionsPage: React.FC = () => {
     admission_notes: '',
   });
 
-  // Assign Bed Modal (Admission Officer)
+  // Assign Bed Modal (Ward Nurse)
   const [assignModalAdm, setAssignModalAdm] = useState<Admission | null>(null);
   const [selectedBedId, setSelectedBedId] = useState('');
   const [assignNotes, setAssignNotes] = useState('');
+  const [confirmNowOnAssign, setConfirmNowOnAssign] = useState(true);
 
   // Discharge Modal
   const [showDischargeModal, setShowDischargeModal] = useState(false);
@@ -136,8 +137,8 @@ const AdmissionsPage: React.FC = () => {
       showNotice(
         'success',
         formData.bed_id
-          ? 'Admission processed & bed reserved — Ward Nurse notified!'
-          : 'Admission request submitted to Admission Officer!'
+          ? 'Bed assigned & Ward Nurse notified!'
+          : 'Admission request submitted to Ward Nurse!'
       );
       fetchAdmissions();
     } catch (err: any) {
@@ -152,11 +153,17 @@ const AdmissionsPage: React.FC = () => {
       await api.put(`/admissions/${assignModalAdm.id}/assign-bed`, {
         bed_id: parseInt(selectedBedId, 10),
         notes: assignNotes,
+        confirm_now: confirmNowOnAssign,
       });
       setAssignModalAdm(null);
       setSelectedBedId('');
       setAssignNotes('');
-      showNotice('success', 'Bed reserved & assigned! Ward Nurse has been notified to receive patient.');
+      showNotice(
+        'success',
+        confirmNowOnAssign
+          ? 'Admission confirmed & bed marked Occupied. Doctor has been notified!'
+          : 'Bed reserved & assigned! Confirm patient arrival once settled.'
+      );
       fetchAdmissions();
     } catch (err: any) {
       showNotice('error', err.response?.data?.message || 'Failed to assign bed');
@@ -208,7 +215,7 @@ const AdmissionsPage: React.FC = () => {
       <DashboardHeader
         badge="Inpatient Care & Bed Coordination"
         title="Admissions & Ward Workflow"
-        subtitle="Doctor requests admission → Admission Officer reserves & assigns bed → Ward Nurse confirms arrival."
+        subtitle="Doctor requests admission → Ward Nurse checks bed availability, assigns bed, and confirms admission (Occupied)."
         icon={Bed}
         actions={
           <div className="flex items-center gap-2">
@@ -247,7 +254,7 @@ const AdmissionsPage: React.FC = () => {
 
       {/* 4 Telemetry Cards */}
       <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatisticCard title="Pending Requests" value={pendingReqCount} icon={Clock} variant="amber" subtitle="Awaiting Admission Officer" />
+        <StatisticCard title="Pending Requests" value={pendingReqCount} icon={Clock} variant="amber" subtitle="Awaiting Ward Nurse" />
         <StatisticCard title="Bed Reserved (Incoming)" value={bedAssignedCount} icon={UserCheck} variant="blue" subtitle="Awaiting Ward Nurse arrival" />
         <StatisticCard title="Admitted Inpatients" value={admittedCount} icon={Users} variant="cyan" subtitle="Occupied ward beds" />
         <StatisticCard title="Available Beds" value={availableBeds.length} icon={CheckCircle2} variant="teal" subtitle="Ready to assign" />
@@ -458,7 +465,7 @@ const AdmissionsPage: React.FC = () => {
                     onChange={(e) => setFormData({ ...formData, bed_id: e.target.value })}
                     className={inp}
                   >
-                    <option value="">Leave pending (Admission Officer assigns later)</option>
+                    <option value="">Leave pending (Ward Nurse assigns when bed available)</option>
                     {availableBeds.map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.ward} — Bed {b.bed_number} ({b.bed_type})
@@ -499,12 +506,12 @@ const AdmissionsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Assign & Reserve Bed Modal (Admission Officer) */}
+      {/* Assign Bed & Confirm Admission Modal (Ward Nurse) */}
       {assignModalAdm && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-navy-900 rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border">
-              <h3 className="font-bold text-base">Reserve &amp; Assign Ward Bed</h3>
+              <h3 className="font-bold text-base">Assign Ward Bed &amp; Confirm Admission</h3>
               <button onClick={() => setAssignModalAdm(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
@@ -537,10 +544,19 @@ const AdmissionsPage: React.FC = () => {
                 </select>
                 {availableBeds.length === 0 && (
                   <p className="mt-1 text-rose-600 font-semibold">
-                    No available beds right now. Ask Ward Nurse to mark cleaned beds available.
+                    No available beds right now. Request stays pending — the requesting doctor will be notified automatically once a bed becomes available.
                   </p>
                 )}
               </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmNowOnAssign}
+                  onChange={(e) => setConfirmNowOnAssign(e.target.checked)}
+                />
+                <span>Confirm admission immediately and mark bed as <strong>Occupied</strong></span>
+              </label>
 
               <div>
                 <label className={lbl}>Allocation Notes</label>
@@ -557,7 +573,7 @@ const AdmissionsPage: React.FC = () => {
                   Cancel
                 </button>
                 <button type="submit" disabled={!selectedBedId} className="px-5 py-2 rounded-xl bg-blue-600 disabled:opacity-50 text-white font-bold cursor-pointer">
-                  Reserve &amp; Assign Bed
+                  {confirmNowOnAssign ? 'Assign & Confirm Admission' : 'Reserve & Assign Bed'}
                 </button>
               </div>
             </form>

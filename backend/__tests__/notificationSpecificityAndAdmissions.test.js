@@ -21,6 +21,7 @@ const pool = require('../src/config/database');
 const socketService = require('../src/services/socketService');
 const encountersRoutes = require('../src/routes/encounters');
 const admissionsRoutes = require('../src/routes/admissions');
+const bedsRoutes = require('../src/routes/beds');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'hms_test_jwt_secret';
 const signToken = (payload) => jwt.sign(payload, JWT_SECRET, { expiresIn: '1h' });
@@ -30,13 +31,13 @@ function buildApp() {
   app.use(express.json());
   app.use('/api/encounters', encountersRoutes);
   app.use('/api/admissions', admissionsRoutes);
+  app.use('/api/beds', bedsRoutes);
   return app;
 }
 
 describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
   const opdToken = signToken({ id: 51, role: 'opd_coordinator', email: 'opd@hospital.com' });
   const doctorToken = signToken({ id: 10, role: 'doctor', email: 'dr.desta@hospital.com' });
-  const admissionToken = signToken({ id: 71, role: 'admission_officer', email: 'admission@hospital.com' });
   const wardNurseToken = signToken({ id: 81, role: 'ward_nurse', email: 'wardnurse@hospital.com' });
 
   const app = buildApp();
@@ -97,7 +98,7 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
     expect(socketService.emitToRole).not.toHaveBeenCalledWith('doctor', expect.anything(), expect.anything());
   });
 
-  it('runs Doctor admission request -> Admission Officer bed assignment -> Ward Nurse arrival confirmation', async () => {
+  it('runs simplified Doctor admission request -> Ward Nurse bed assignment & confirmation -> Bed available notification', async () => {
     const mockClient = {
       query: jest.fn(async (sql) => {
         const s = String(sql).trim();
@@ -125,11 +126,12 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
     pool.connect.mockResolvedValue(mockClient);
 
     const notifiedRolesTargets = [];
+    const notifiedUserIds = [];
     pool.query.mockImplementation(async (sql, params) => {
       const s = String(sql);
       if (s.includes('FROM users WHERE id = $1')) {
         const uid = params[0];
-        const role = uid === 10 ? 'doctor' : uid === 71 ? 'admission_officer' : 'ward_nurse';
+        const role = uid === 10 ? 'doctor' : 'ward_nurse';
         return { rows: [{ id: uid, role, is_active: true }] };
       }
       if (s.includes('SELECT first_name, last_name, user_id FROM patients')) {
@@ -138,39 +140,62 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
       if (s.includes('SELECT user_id FROM doctors WHERE id')) {
         return { rows: [{ user_id: 10 }] };
       }
+      if (s.includes('FROM admissions a') && s.includes("a.status = 'requested'")) {
+        return {
+          rows: [{
+            id: 301,
+            patient_id: 42,
+            admitting_doctor_id: 5,
+            requested_by: 10,
+            requested_ward: 'Medical Ward A',
+            requested_bed_type: 'general',
+            priority: 'routine',
+            doctor_user_id: 10,
+          }]
+        };
+      }
+      if (s.includes('SELECT status, ward, bed_number FROM beds WHERE id = $1')) {
+        return { rows: [{ status: 'cleaning', ward: 'Medical Ward A', bed_number: 'A-12' }] };
+      }
+      if (s.includes('UPDATE beds SET') && s.includes('RETURNING *')) {
+        return { rows: [{ id: 12, ward: 'Medical Ward A', bed_number: 'A-12', bed_type: 'general', status: 'available' }] };
+      }
       if (s.includes('FROM users') && s.includes('LOWER(role) = ANY')) {
         notifiedRolesTargets.push(...params[0]);
         return { rows: [{ id: 99, role: params[0][0] }] };
       }
       if (s.includes('INSERT INTO notifications')) {
+        notifiedUserIds.push(params[0]);
         return { rows: [{ id: 1, user_id: params[0], title: params[3], message: params[4] }] };
       }
       return { rows: [] };
     });
 
-    // 1. Doctor creates admission request -> notifies admission_officer
+    // 1. Doctor creates admission request -> notifies ward_nurse directly (no admission_officer)
     const reqRes = await request(app)
       .post('/api/admissions')
       .set('Authorization', `Bearer ${doctorToken}`)
       .send({ patient_id: 42, diagnosis: 'Severe Pneumonia', requested_ward: 'Medical Ward A', request_only: true });
     expect(reqRes.statusCode).toBe(201);
 
-    // 2. Admission Officer assigns bed -> notifies ward_nurse
+    // 2. Ward Nurse assigns bed AND confirms admission immediately -> bed occupied
     const assignRes = await request(app)
       .put('/api/admissions/301/assign-bed')
-      .set('Authorization', `Bearer ${admissionToken}`)
-      .send({ bed_id: 12 });
-    expect(assignRes.statusCode).toBe(200);
-
-    // 3. Ward Nurse confirms arrival -> notifies admission_officer
-    const arrivalRes = await request(app)
-      .put('/api/admissions/301/confirm-arrival')
       .set('Authorization', `Bearer ${wardNurseToken}`)
-      .send({});
-    expect(arrivalRes.statusCode).toBe(200);
+      .send({ bed_id: 12, confirm_now: true });
+    expect(assignRes.statusCode).toBe(200);
+    expect(assignRes.body.data.bed.status).toBe('occupied');
 
-    await new Promise((r) => setTimeout(r, 30));
-    expect(notifiedRolesTargets).toContain('admission_officer');
+    // 3. Ward Nurse marks a bed available -> notifies waiting requesting doctor (user 10)
+    const bedRes = await request(app)
+      .put('/api/beds/12')
+      .set('Authorization', `Bearer ${wardNurseToken}`)
+      .send({ status: 'available' });
+    expect(bedRes.statusCode).toBe(200);
+
+    await new Promise((r) => setTimeout(r, 40));
     expect(notifiedRolesTargets).toContain('ward_nurse');
+    expect(notifiedRolesTargets).not.toContain('admission_officer');
+    expect(notifiedUserIds).toContain(10);
   });
 });

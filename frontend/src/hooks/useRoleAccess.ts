@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 // Centralised role-permission matrix
 const PERMISSIONS: Record<string, string[]> = {
   // Patients
-  'patients:view':   ['super_admin','hospital_manager','receptionist','doctor','nurse','admission_officer','ward_nurse','lab_technician','radiology_technician'],
+  'patients:view':   ['super_admin','hospital_manager','receptionist','doctor','nurse','ward_nurse','lab_technician','radiology_technician'],
   'patients:create': ['receptionist'],
   'patients:edit':   ['super_admin','receptionist','doctor','nurse'],
   'patients:delete': ['super_admin'],
@@ -41,17 +41,17 @@ const PERMISSIONS: Record<string, string[]> = {
   'lab_tests:delete':        ['super_admin'],
 
   // Admissions
-  'admissions:view':           ['super_admin','hospital_manager','doctor','nurse','admission_officer','ward_nurse','receptionist'],
-  'admissions:create':         ['super_admin','hospital_manager','receptionist','doctor','admission_officer','ward_nurse','nurse'],
-  'admissions:assign_bed':     ['super_admin','hospital_manager','admission_officer'],
+  'admissions:view':           ['super_admin','hospital_manager','doctor','nurse','ward_nurse','receptionist'],
+  'admissions:create':         ['super_admin','hospital_manager','receptionist','doctor','ward_nurse','nurse'],
+  'admissions:assign_bed':     ['super_admin','hospital_manager','ward_nurse','nurse'],
   'admissions:confirm_arrival':['super_admin','hospital_manager','ward_nurse','nurse'],
-  'admissions:edit':           ['super_admin','hospital_manager','doctor','admission_officer','ward_nurse','nurse'],
+  'admissions:edit':           ['super_admin','hospital_manager','doctor','ward_nurse','nurse'],
   'admissions:discharge':      ['super_admin','hospital_manager','doctor','ward_nurse'],
 
   // Beds
-  'beds:view':   ['super_admin','hospital_manager','nurse','admission_officer','ward_nurse','receptionist','doctor'],
-  'beds:create': ['super_admin','hospital_manager','admission_officer'],
-  'beds:edit':   ['super_admin','hospital_manager','nurse','ward_nurse','admission_officer'],
+  'beds:view':   ['super_admin','hospital_manager','nurse','ward_nurse','receptionist','doctor'],
+  'beds:create': ['super_admin','hospital_manager'],
+  'beds:edit':   ['super_admin','hospital_manager','nurse','ward_nurse'],
   'beds:delete': ['super_admin','hospital_manager'],
 
   // Invoices

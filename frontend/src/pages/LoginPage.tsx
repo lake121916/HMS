@@ -11,7 +11,7 @@ import {
   Stethoscope, Eye, EyeOff, AlertCircle, Shield, Building2, User,
   HeartPulse, Receipt, Banknote, FlaskConical, Pill, Zap, ArrowRight,
   KeyRound, Lock, CheckCircle2, QrCode, ShieldCheck, X, Scan,
-  Users, Cpu, HeartHandshake, UserCheck, Bed
+  Users, Cpu, HeartHandshake, UserCheck
 } from 'lucide-react';
 
 const LoginPage: React.FC = () => {
@@ -173,7 +173,6 @@ const LoginPage: React.FC = () => {
     { label: 'OPD Coordinator', role: 'opd_coordinator', email: 'opd.coordinator@hospital.com', icon: UserCheck },
     { label: 'Doctor', role: 'doctor', email: 'doctor@hospital.com', icon: Stethoscope },
     { label: 'Nurse / Triage', role: 'nurse', email: 'nurse@hospital.com', icon: HeartPulse },
-    { label: 'Admission Officer', role: 'admission_officer', email: 'admission@hospital.com', icon: Bed },
     { label: 'Ward Nurse', role: 'ward_nurse', email: 'wardnurse@hospital.com', icon: HeartPulse },
     { label: 'Receptionist', role: 'receptionist', email: 'reception@hospital.com', icon: Receipt },
     { label: 'Cashier POS', role: 'cashier', email: 'cashier@hospital.com', icon: Banknote },
