@@ -125,6 +125,51 @@ router.post(
         request_only = false,
       } = req.body;
 
+      const parsedPatientId = Number(patient_id);
+      if (!patient_id || !Number.isInteger(parsedPatientId) || parsedPatientId <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ success: false, message: 'A valid patient_id is required.' });
+      }
+
+      // Lock patient row to serialize concurrent admission checks for the same patient
+      const patientLock = await client.query(
+        'SELECT id, first_name, last_name FROM patients WHERE id = $1 FOR UPDATE',
+        [parsedPatientId]
+      );
+      if (!patientLock.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, message: 'Patient not found.' });
+      }
+
+      // Enforce invariant: one patient can have multiple historical admissions,
+      // but AT MOST ONE active inpatient admission ('requested', 'bed_assigned', 'admitted').
+      const activeAdmCheck = await client.query(
+        `SELECT a.id, a.status, a.requested_ward, a.bed_id, b.bed_number
+         FROM admissions a
+         LEFT JOIN beds b ON b.id = a.bed_id
+         WHERE a.patient_id = $1
+           AND LOWER(COALESCE(a.status, '')) IN ('requested', 'bed_assigned', 'admitted')
+         ORDER BY a.id ASC
+         LIMIT 1`,
+        [parsedPatientId]
+      );
+      if (activeAdmCheck.rows.length > 0) {
+        const existingAdmission = activeAdmCheck.rows[0];
+        const statusLabel = String(existingAdmission.status || '').replace(/_/g, ' ');
+        const locationDetail = existingAdmission.bed_number
+          ? ` (Bed ${existingAdmission.bed_number})`
+          : existingAdmission.requested_ward
+          ? ` (${existingAdmission.requested_ward})`
+          : '';
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          code: 'DUPLICATE_ACTIVE_ADMISSION',
+          message: `Patient already has an active inpatient admission #${existingAdmission.id} (${statusLabel}${locationDetail}). Discharge or cancel it before creating a new admission.`,
+          data: { existingAdmission },
+        });
+      }
+
       let resolvedDoctorId = admitting_doctor_id || null;
       if (!resolvedDoctorId && req.user.role === 'doctor') {
         const docRow = await client.query('SELECT id FROM doctors WHERE user_id = $1 LIMIT 1', [req.user.id]);
@@ -249,6 +294,13 @@ router.post(
       res.status(201).json({ success: true, data: { admission: created } });
     } catch (error) {
       await client.query('ROLLBACK');
+      if (error && error.code === '23505') {
+        return res.status(409).json({
+          success: false,
+          code: 'DUPLICATE_ACTIVE_ADMISSION',
+          message: 'Patient already has an active inpatient admission. Discharge or cancel it before creating a new admission.',
+        });
+      }
       console.error('Error creating admission:', error);
       res.status(500).json({ success: false, message: 'Server error' });
     } finally {
@@ -548,6 +600,13 @@ router.put('/:id', authenticate, authorize('admin', 'doctor', 'ward_nurse', 'nur
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Admission not found' });
     res.json({ success: true, data: { admission: result.rows[0] } });
   } catch (error) {
+    if (error && error.code === '23505') {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_ACTIVE_ADMISSION',
+        message: 'Patient already has an active inpatient admission.',
+      });
+    }
     console.error('Error updating admission:', error);
     res.status(500).json({ success: false, message: 'Server error' });
   }

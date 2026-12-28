@@ -51,6 +51,7 @@ const statusConfig: Record<string, { label: string; bg: string; text: string; bo
   admitted:     { label: 'Admitted in Ward', bg: 'bg-cyan-500/10', text: 'text-cyan-700 dark:text-cyan-300', border: 'border-cyan-500/30' },
   discharged:   { label: 'Discharged', bg: 'bg-emerald-500/10', text: 'text-emerald-700 dark:text-emerald-300', border: 'border-emerald-500/30' },
   transferred:  { label: 'Transferred', bg: 'bg-indigo-500/10', text: 'text-indigo-700 dark:text-indigo-300', border: 'border-indigo-500/30' },
+  cancelled:    { label: 'Cancelled', bg: 'bg-rose-500/10', text: 'text-rose-700 dark:text-rose-300', border: 'border-rose-500/30' },
 };
 
 const inp = 'w-full px-4 py-2.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700/80 rounded-xl text-sm focus:ring-2 focus:ring-cyan-500 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none transition';
@@ -282,6 +283,7 @@ const AdmissionsPage: React.FC = () => {
           <option value="bed_assigned">Bed Assigned (Incoming to Ward)</option>
           <option value="admitted">Admitted in Ward</option>
           <option value="discharged">Discharged</option>
+          <option value="cancelled">Cancelled</option>
         </select>
       </div>
 
@@ -432,6 +434,18 @@ const AdmissionsPage: React.FC = () => {
                   className={inp}
                   placeholder="Enter patient ID"
                 />
+                {formData.patient_id && (() => {
+                  const existingActive = admissions.find(
+                    (a) =>
+                      String(a.patient_id) === String(formData.patient_id).trim() &&
+                      ['requested', 'bed_assigned', 'admitted'].includes(String(a.status || '').toLowerCase())
+                  );
+                  return existingActive ? (
+                    <p className="mt-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                      Warning: Patient #{existingActive.patient_id} already has active admission #{existingActive.id} ({existingActive.status.replace(/_/g, ' ')}). Only one active inpatient admission is allowed per patient.
+                    </p>
+                  ) : null;
+                })()}
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

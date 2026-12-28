@@ -1947,7 +1947,11 @@ const DoctorConsultationPage: React.FC = () => {
             )}
 
             {/* 5. ADMISSION TAB */}
-            {activeTab === 'admission' && (
+            {activeTab === 'admission' && (() => {
+              const activePatientAdmission = patientAdmissions.find((a: any) =>
+                ['requested', 'bed_assigned', 'admitted'].includes(String(a.status || '').toLowerCase())
+              );
+              return (
               <div className="max-w-3xl space-y-5">
                 <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 p-5 shadow-sm">
                   <h3 className="font-bold text-slate-900 dark:text-white text-sm mb-1 flex items-center gap-2">
@@ -1956,6 +1960,25 @@ const DoctorConsultationPage: React.FC = () => {
                   <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
                     Submit an inpatient admission request to the Ward Nurse for bed check, assignment &amp; admission confirmation.
                   </p>
+
+                  {activePatientAdmission && (
+                    <div className="mb-4 rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+                      <div className="font-bold">
+                        Active inpatient admission already exists (#{activePatientAdmission.id})
+                      </div>
+                      <p className="mt-0.5 text-amber-800 dark:text-amber-300/90">
+                        Status:{' '}
+                        <span className="font-semibold uppercase">
+                          {String(activePatientAdmission.status || '').replace(/_/g, ' ')}
+                        </span>
+                        {activePatientAdmission.ward || activePatientAdmission.requested_ward
+                          ? ` · ${activePatientAdmission.ward || activePatientAdmission.requested_ward}`
+                          : ''}
+                        {activePatientAdmission.bed_number ? ` · Bed ${activePatientAdmission.bed_number}` : ''}
+                        . Only one active inpatient admission is allowed per patient.
+                      </p>
+                    </div>
+                  )}
 
                   <form onSubmit={submitAdmissionRequest} className="space-y-3 text-xs">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2032,8 +2055,8 @@ const DoctorConsultationPage: React.FC = () => {
                     <div className="flex justify-end pt-1">
                       <button
                         type="submit"
-                        disabled={admissionSubmitting}
-                        className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl disabled:opacity-50 transition shadow-sm cursor-pointer"
+                        disabled={admissionSubmitting || Boolean(activePatientAdmission)}
+                        className="px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl disabled:opacity-50 disabled:cursor-not-allowed transition shadow-sm cursor-pointer"
                       >
                         {admissionSubmitting ? 'Submitting...' : '+ Send Admission Request'}
                       </button>
@@ -2061,6 +2084,8 @@ const DoctorConsultationPage: React.FC = () => {
                                 ? 'bg-blue-100 text-blue-800'
                                 : adm.status === 'discharged'
                                 ? 'bg-slate-100 text-slate-700'
+                                : adm.status === 'cancelled'
+                                ? 'bg-rose-100 text-rose-700'
                                 : 'bg-amber-100 text-amber-800'
                             }`}>
                               {String(adm.status || 'requested').replace(/_/g, ' ')}
@@ -2090,7 +2115,8 @@ const DoctorConsultationPage: React.FC = () => {
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       ) : (

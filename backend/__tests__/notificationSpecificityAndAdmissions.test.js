@@ -103,6 +103,12 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
       query: jest.fn(async (sql) => {
         const s = String(sql).trim();
         if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') return { rows: [] };
+        if (s.includes('FROM patients WHERE id = $1 FOR UPDATE')) {
+          return { rows: [{ id: 42, first_name: 'Abebe', last_name: 'Kebede' }] };
+        }
+        if (s.includes('FROM admissions a') && s.includes('LEFT JOIN beds b') && s.includes('IN (\'requested\', \'bed_assigned\', \'admitted\')')) {
+          return { rows: [] };
+        }
         if (s.includes('SELECT id FROM doctors WHERE user_id')) return { rows: [{ id: 1 }] };
         if (s.includes('INSERT INTO admissions')) {
           return { rows: [{ id: 301, patient_id: 42, admitting_doctor_id: 1, status: 'requested', requested_ward: 'Medical Ward A' }] };
@@ -197,5 +203,103 @@ describe('Notification Specificity & Admission/Ward Nurse Workflow', () => {
     expect(notifiedRolesTargets).toContain('ward_nurse');
     expect(notifiedRolesTargets).not.toContain('admission_officer');
     expect(notifiedUserIds).toContain(10);
+  });
+
+  it.each(['requested', 'bed_assigned', 'admitted'])(
+    'blocks duplicate active inpatient admission when patient already has status "%s"',
+    async (activeStatus) => {
+      const mockClient = {
+        query: jest.fn(async (sql) => {
+          const s = String(sql).trim();
+          if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') return { rows: [] };
+          if (s.includes('FROM patients WHERE id = $1 FOR UPDATE')) {
+            return { rows: [{ id: 530, first_name: 'Abebe', last_name: 'Kebede' }] };
+          }
+          if (s.includes('FROM admissions a') && s.includes('IN (\'requested\', \'bed_assigned\', \'admitted\')')) {
+            return {
+              rows: [{
+                id: 1,
+                status: activeStatus,
+                requested_ward: 'General Medical Ward',
+                bed_id: activeStatus === 'requested' ? null : 1,
+                bed_number: activeStatus === 'requested' ? null : 'G-101',
+              }],
+            };
+          }
+          return { rows: [] };
+        }),
+        release: jest.fn(),
+      };
+      pool.connect.mockResolvedValue(mockClient);
+      pool.query.mockImplementation(async (sql) => {
+        if (String(sql).includes('FROM users WHERE id = $1')) {
+          return { rows: [{ id: 10, role: 'doctor', is_active: true }] };
+        }
+        return { rows: [] };
+      });
+
+      const res = await request(app)
+        .post('/api/admissions')
+        .set('Authorization', `Bearer ${doctorToken}`)
+        .send({ patient_id: 530, diagnosis: 'Duplicate check', requested_ward: 'General Medical Ward', request_only: true });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.body.code).toBe('DUPLICATE_ACTIVE_ADMISSION');
+      expect(res.body.data.existingAdmission.id).toBe(1);
+    }
+  );
+
+  it('allows a new admission when prior admissions are historical (discharged) and maps PG 23505 to 409', async () => {
+    // 1. No active rows (only discharged historical rows exist in DB) -> succeeds 201
+    let insertShouldThrow23505 = false;
+    const mockClient = {
+      query: jest.fn(async (sql) => {
+        const s = String(sql).trim();
+        if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') return { rows: [] };
+        if (s.includes('FROM patients WHERE id = $1 FOR UPDATE')) {
+          return { rows: [{ id: 530, first_name: 'Abebe', last_name: 'Kebede' }] };
+        }
+        if (s.includes('FROM admissions a') && s.includes('IN (\'requested\', \'bed_assigned\', \'admitted\')')) {
+          return { rows: [] };
+        }
+        if (s.includes('SELECT id FROM doctors WHERE user_id')) return { rows: [{ id: 1 }] };
+        if (s.includes('INSERT INTO admissions')) {
+          if (insertShouldThrow23505) {
+            const err = new Error('duplicate key value violates unique constraint "idx_admissions_one_active_per_patient"');
+            err.code = '23505';
+            throw err;
+          }
+          return { rows: [{ id: 405, patient_id: 530, status: 'requested', requested_ward: 'Medical Ward B' }] };
+        }
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    pool.connect.mockResolvedValue(mockClient);
+    pool.query.mockImplementation(async (sql) => {
+      if (String(sql).includes('FROM users WHERE id = $1')) {
+        return { rows: [{ id: 10, role: 'doctor', is_active: true }] };
+      }
+      if (String(sql).includes('SELECT first_name, last_name, user_id FROM patients')) {
+        return { rows: [{ first_name: 'Abebe', last_name: 'Kebede', user_id: null }] };
+      }
+      return { rows: [] };
+    });
+
+    const okRes = await request(app)
+      .post('/api/admissions')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({ patient_id: 530, diagnosis: 'Readmission after discharge', requested_ward: 'Medical Ward B', request_only: true });
+    expect(okRes.statusCode).toBe(201);
+    expect(okRes.body.data.admission.id).toBe(405);
+
+    // 2. Concurrent race caught by partial unique index (PG 23505) -> 409 DUPLICATE_ACTIVE_ADMISSION
+    insertShouldThrow23505 = true;
+    const raceRes = await request(app)
+      .post('/api/admissions')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({ patient_id: 530, diagnosis: 'Concurrent race', requested_ward: 'Medical Ward B', request_only: true });
+    expect(raceRes.statusCode).toBe(409);
+    expect(raceRes.body.code).toBe('DUPLICATE_ACTIVE_ADMISSION');
   });
 });
