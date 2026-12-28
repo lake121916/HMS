@@ -65,7 +65,9 @@ const confirmPayment = handleAsync(async (req, res) => {
 async function generateReceipt(paymentIntent) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 50 });
-    const receiptDir = path.join(__dirname, '../../receipts');
+    const receiptDir = process.env.VERCEL
+      ? path.join('/tmp', 'receipts')
+      : path.join(__dirname, '../../receipts');
     
     // Create receipts directory if it doesn't exist
     if (!fs.existsSync(receiptDir)) {

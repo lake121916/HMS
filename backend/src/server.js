@@ -42,7 +42,7 @@ app.use(cors({
   origin: getCorsOrigins(),
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With', 'Cache-Control', 'Pragma', 'Origin'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With', 'X-Idempotency-Key', 'Cache-Control', 'Pragma', 'Origin'],
   optionsSuccessStatus: 200,
 }));
 app.options('*', cors());
@@ -133,6 +133,24 @@ app.get('/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
+app.get('/api/health', async (req, res) => {
+  if (process.env.NODE_ENV === 'test') {
+    return res.json({ status: 'OK', database: 'mocked', timestamp: new Date().toISOString() });
+  }
+  try {
+    await pool.query('SELECT 1');
+    return res.json({ status: 'OK', database: 'connected', timestamp: new Date().toISOString() });
+  } catch (err) {
+    console.error('Healthcheck DB failure:', err.message);
+    return res.status(503).json({
+      status: 'DEGRADED',
+      database: 'disconnected',
+      message: 'Database connection failed. Verify DATABASE_URL environment variable and PostgreSQL connectivity.',
+      timestamp: new Date().toISOString()
+    });
+  }
+});
+
 // API Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/departments', require('./routes/departments'));
@@ -193,7 +211,9 @@ socketService.init(server);
 const PORT = parseInt(process.env.PORT, 10) || 5000;
 const HOST = process.env.HOST || undefined;
 
-if (process.env.NODE_ENV !== 'test') {
+const isServerlessRuntime = Boolean(process.env.VERCEL);
+
+if (process.env.NODE_ENV !== 'test' && !isServerlessRuntime) {
   const onListen = () => {
     console.log(`Server running on http://${HOST || 'localhost'}:${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV}`);

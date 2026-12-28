@@ -68,9 +68,16 @@ const LoginPage: React.FC = () => {
       const target = getDashboardRouteForRole(user?.role);
       navigate(target);
     } catch (err: any) {
-      const message = err.response?.data?.message
-        || (err.response?.data?.errors && err.response.data.errors[0]?.message)
-        || (err.request ? 'Server did not respond. Please check your network connection.' : 'Login failed. Please check your credentials.');
+      const httpStatus = err.response?.status;
+      const serverMsg =
+        err.response?.data?.message ||
+        (err.response?.data?.errors && err.response.data.errors[0]?.message);
+      const message = serverMsg
+        || (httpStatus === 405
+          ? 'Backend API is not active on this host (HTTP 405). Deploy from repository root with api/ serverless routes or configure VITE_API_URL.'
+          : httpStatus && httpStatus >= 500
+            ? `Server or database error (HTTP ${httpStatus}). Please verify backend DATABASE_URL and server status.`
+            : (err.request ? 'Server did not respond. Please check your network connection.' : 'Login failed. Please check your credentials.'));
       setError(message);
     } finally {
       setLoading(false);

@@ -5,6 +5,7 @@ let socket: Socket | null = null;
 export function getHospitalSocket(user?: { id: number; role: string } | null): Socket {
   if (!socket) {
     const envUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+    const isVercelSameOrigin = !envUrl && typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app');
     const socketUrl = envUrl && envUrl !== '/api'
       ? envUrl.replace(/\/api\/?$/, '')
       : ((window as any).REACT_APP_API_URL || window.location.origin)
@@ -13,7 +14,7 @@ export function getHospitalSocket(user?: { id: number; role: string } | null): S
 
     socket = io(socketUrl, {
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 10,
+      reconnectionAttempts: isVercelSameOrigin ? 1 : 10,
       reconnectionDelay: 2000,
     });
 

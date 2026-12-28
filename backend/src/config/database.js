@@ -32,14 +32,20 @@ function cleanDatabaseUrl(rawDbUrl) {
 
 let pool;
 const dbUrl = cleanDatabaseUrl(process.env.DATABASE_URL);
+const isServerless = Boolean(process.env.VERCEL);
+
+if (isServerless && !dbUrl && process.env.NODE_ENV !== 'test') {
+  console.error('CRITICAL: DATABASE_URL environment variable is not set in Vercel deployment.');
+}
 
 if (dbUrl) {
   // Use connection string (e.g. Neon) with SSL
   pool = new Pool({
     connectionString: dbUrl,
     ssl: { rejectUnauthorized: false },
-    max: 20,
-    idleTimeoutMillis: 15000,
+    max: isServerless ? 5 : 20,
+    idleTimeoutMillis: isServerless ? 10000 : 15000,
+    allowExitOnIdle: isServerless,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10000,
     // Increase connection timeout to 30s to allow serverless Postgres (Neon) wake up smoothly
