@@ -98,6 +98,36 @@ router.post(
   patientController.registerEmergencyUnidentified
 );
 
+// Fast Emergency Registration / Existing Patient Emergency Check-In
+router.post(
+  '/emergency-register',
+  authenticate,
+  authorize('receptionist', 'nurse', 'doctor', 'admin', 'super_admin'),
+  [
+    body('mode').optional().isIn(['existing', 'identified', 'unidentified']).withMessage('Invalid emergency mode'),
+    body('existingPatientId').optional({ nullable: true }).isInt({ min: 1 }),
+    body('existing_patient_id').optional({ nullable: true }).isInt({ min: 1 }),
+    body('gender').optional({ checkFalsy: true }).custom((val) => {
+      if (!['male', 'female', 'other', 'unknown'].includes(String(val).toLowerCase())) {
+        throw new Error('Invalid gender value');
+      }
+      return true;
+    }),
+    body('estimatedAge').optional({ nullable: true, checkFalsy: true }).isInt({ min: 0, max: 130 }),
+    body('estimated_age').optional({ nullable: true, checkFalsy: true }).isInt({ min: 0, max: 130 })
+  ],
+  validate,
+  patientController.emergencyRegisterPatient
+);
+
+// Unresolved / Incomplete Emergency Registrations queue for delayed completion or permanent linking
+router.get(
+  '/emergency/incomplete',
+  authenticate,
+  authorize('receptionist', 'nurse', 'doctor', 'admin', 'super_admin'),
+  patientController.getIncompleteEmergencyPatients
+);
+
 // QR Lifecycle Management: Revoke, Replace & History
 router.post(
   '/:id/qr/revoke',
@@ -137,8 +167,34 @@ router.get(
   patientController.getPatientHistory
 );
 
+// Link temporary emergency patient record to permanent patient record
+router.post(
+  '/:id/link-permanent',
+  authenticate,
+  authorize('receptionist', 'nurse', 'doctor', 'admin', 'super_admin'),
+  [
+    body('permanentPatientId').optional().isInt({ min: 1 }),
+    body('permanent_patient_id').optional().isInt({ min: 1 }),
+    body().custom((_, { req }) => {
+      const targetId = req.body.permanent_patient_id || req.body.permanentPatientId;
+      if (!Number.isSafeInteger(Number(targetId)) || Number(targetId) < 1) {
+        throw new Error('Valid permanent patient ID is required');
+      }
+      return true;
+    }),
+    body('reason').optional().isString().trim().isLength({ max: 500 })
+  ],
+  validate,
+  patientController.linkTemporaryIdentity
+);
+
 // Record wristband printed event
 router.post('/:id/wristband-printed', authenticate, authorize('receptionist', 'nurse', 'doctor', 'admin', 'super_admin'), patientController.recordWristbandPrinted);
+
+const isEmergencyCreateRequest = (req) => {
+  const pathway = String(req.body?.intakePathway || req.body?.intake_pathway || '').toLowerCase().trim();
+  return pathway === 'emergency' || req.body?.isUnidentified === true || req.body?.is_unidentified === true;
+};
 
 router.post(
   '/',
@@ -147,21 +203,31 @@ router.post(
   [
     body('firstName').custom((value, { req }) => {
       const name = value || req.body.first_name;
+      if (isEmergencyCreateRequest(req)) return true;
       if (!name || !String(name).trim()) throw new Error('First name is required');
       return true;
     }),
     body('lastName').custom((value, { req }) => {
       const name = value || req.body.last_name;
+      if (isEmergencyCreateRequest(req)) return true;
       if (!name || !String(name).trim()) throw new Error('Last name is required');
       return true;
     }),
     body('dateOfBirth').custom((value, { req }) => {
       const dob = value || req.body.date_of_birth;
+      if (isEmergencyCreateRequest(req)) {
+        if (dob && isNaN(Date.parse(dob))) throw new Error('Valid date of birth is required if provided');
+        return true;
+      }
       if (!dob || isNaN(Date.parse(dob))) throw new Error('Valid date of birth is required');
       return true;
     }),
     body('gender').custom((value, { req }) => {
       const g = (value || req.body.gender || '').toLowerCase();
+      if (isEmergencyCreateRequest(req)) {
+        if (g && !['male', 'female', 'other', 'unknown'].includes(g)) throw new Error('Valid gender is required');
+        return true;
+      }
       if (!['male', 'female', 'other'].includes(g)) throw new Error('Valid gender is required');
       return true;
     }),
@@ -186,7 +252,7 @@ router.put(
   authorize('super_admin', 'admin', 'receptionist', 'doctor', 'nurse'),
   [
     body('firstName').optional().notEmpty().withMessage('First name cannot be empty').trim(),
-    body('lastName').optional().notEmpty().withMessage('Last name cannot be empty').trim(),
+    body('lastName').optional({ checkFalsy: true }).trim(),
     body('email').optional({ checkFalsy: true }).isEmail().withMessage('Valid email is required').normalizeEmail(),
     body('phone').optional({ checkFalsy: true }).custom((val) => {
       const cleaned = String(val || '').replace(/[\s()-]/g, '');
@@ -195,9 +261,15 @@ router.put(
       }
       return true;
     }),
-    body('dateOfBirth').optional().isISO8601().withMessage('Valid date of birth required'),
-    body('gender').optional().isIn(['male', 'female', 'other']).withMessage('Invalid gender value'),
-    body('bloodType').optional().isIn(['A+','A-','B+','B-','AB+','AB-','O+','O-','']).withMessage('Invalid blood type'),
+    body('dateOfBirth').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Valid date of birth required'),
+    body('estimatedAge').optional({ nullable: true, checkFalsy: true }).isInt({ min: 0, max: 130 }),
+    body('gender').optional({ checkFalsy: true }).custom((val) => {
+      if (!['male', 'female', 'other', 'unknown'].includes(String(val).toLowerCase())) {
+        throw new Error('Invalid gender value');
+      }
+      return true;
+    }),
+    body('bloodType').optional().isIn(['A+','A-','B+','B-','AB+','AB-','O+','O-','Unknown','']).withMessage('Invalid blood type'),
     body('allergies').optional().isString().trim().isLength({ max: 500 }),
     body('medicalHistory').optional().isString().trim().isLength({ max: 2000 }),
   ],

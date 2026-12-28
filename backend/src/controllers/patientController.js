@@ -2,6 +2,8 @@ const bcrypt = require('bcryptjs');
 const pool = require('../config/database');
 const { sendSuccess, sendError, handleAsync } = require('../utils/response');
 const patientQrService = require('../services/patientQrService');
+const socketService = require('../services/socketService');
+const { notifyRoles, resolvePatientSummary } = require('../services/notificationService');
 const { writeAuditLog } = require('../utils/auditLogger');
 const {
   claimIdempotencyKey,
@@ -10,9 +12,10 @@ const {
 } = require('../utils/idempotency');
 
 const UPDATABLE_PATIENT_FIELDS = new Set([
-  'first_name', 'last_name', 'date_of_birth', 'gender', 'phone', 'email',
+  'first_name', 'last_name', 'date_of_birth', 'estimated_age', 'gender', 'phone', 'email',
   'address', 'blood_type', 'allergies', 'emergency_contact_name',
-  'emergency_contact_phone', 'insurance_number', 'medical_history', 'status'
+  'emergency_contact_phone', 'insurance_number', 'medical_history', 'status',
+  'is_unidentified', 'registration_incomplete', 'missing_fields_note'
 ]);
 
 const normalizePhoneVariants = (rawPhone) => {
@@ -77,10 +80,11 @@ const findDuplicatePatients = async (
   if (conditions.length === 0) return [];
 
   const query = `
-    SELECT id, first_name, last_name, date_of_birth, gender, phone, email,
-           insurance_number, created_at
+    SELECT id, first_name, last_name, date_of_birth, estimated_age, gender, phone, email,
+           insurance_number, temporary_mrn, is_unidentified, registration_incomplete, created_at
     FROM patients
-    WHERE ${conditions.join(' OR ')}
+    WHERE COALESCE(status, 'active') != 'merged'
+      AND (${conditions.join(' OR ')})
     LIMIT 5
   `;
 
@@ -161,7 +165,7 @@ const buildPatientSearchClause = (rawInput, params, alias = 'p') => {
   params.push(`%${rawSearch}%`);
   const sIdx = params.length;
 
-  let searchClause = `(${col('first_name')} ILIKE $${sIdx} OR ${col('last_name')} ILIKE $${sIdx} OR ${col('phone')} ILIKE $${sIdx} OR (${col('first_name')} || ' ' || ${col('last_name')}) ILIKE $${sIdx} OR ${col('id')}::text ILIKE $${sIdx})`;
+  let searchClause = `(${col('first_name')} ILIKE $${sIdx} OR ${col('last_name')} ILIKE $${sIdx} OR ${col('phone')} ILIKE $${sIdx} OR (${col('first_name')} || ' ' || ${col('last_name')}) ILIKE $${sIdx} OR ${col('id')}::text ILIKE $${sIdx} OR COALESCE(${col('temporary_mrn')}, '') ILIKE $${sIdx})`;
 
   if (numericPart) {
     params.push(parseInt(numericPart, 10));
@@ -198,6 +202,8 @@ const buildPatientWhereClause = ({ search, gender, bloodType, status, registrati
     const normalizedStatus = String(status).trim().toLowerCase();
     params.push(normalizedStatus);
     clauses.push(`COALESCE(p.status, 'active') = $${params.length}`);
+  } else if (!status) {
+    clauses.push(`COALESCE(p.status, 'active') != 'merged'`);
   }
 
   if (registrationDate && registrationDate !== 'all') {
@@ -377,16 +383,30 @@ const checkDuplicatePatient = handleAsync(async (req, res) => {
 const registerPatient = handleAsync(async (req, res) => {
   const data = toSnakeCase(req.body);
   const {
-    first_name, last_name, date_of_birth, gender, phone, email,
+    first_name, last_name, date_of_birth, estimated_age, gender, phone, email,
     address, blood_type, allergies, emergency_contact_name,
     emergency_contact_phone, insurance_number, medical_history,
     intake_pathway = 'self_pay', waiver_reason, allow_duplicate,
+    is_unidentified = false, chief_complaint, missing_fields_note,
     password  // optional: admin may supply a real password
   } = data;
 
-  if (!first_name || !last_name || !date_of_birth || !gender) {
+  const normalizedPathway = String(intake_pathway || 'self_pay').toLowerCase().trim();
+  const isEmergencyIntake = normalizedPathway === 'emergency' || is_unidentified === true || is_unidentified === 'true';
+
+  if (!isEmergencyIntake && (!first_name || !last_name || !date_of_birth || !gender)) {
     return sendError(res, 'first_name, last_name, date_of_birth, and gender are required', 400);
   }
+
+  const parsedEstimatedAge =
+    estimated_age !== undefined && estimated_age !== null && String(estimated_age).trim() !== ''
+      ? Math.max(0, Math.min(130, parseInt(estimated_age, 10)))
+      : null;
+
+  const effectiveDob = date_of_birth && !isNaN(Date.parse(date_of_birth)) ? date_of_birth : null;
+  const effectiveGender = gender && ['male', 'female', 'other', 'unknown'].includes(String(gender).toLowerCase())
+    ? String(gender).toLowerCase()
+    : (isEmergencyIntake ? 'unknown' : null);
 
   const idempotencyKey = req.get('X-Idempotency-Key') || data.idempotency_key || null;
   const idem = claimIdempotencyKey('patient_reg', req.user?.id, idempotencyKey);
@@ -406,12 +426,16 @@ const registerPatient = handleAsync(async (req, res) => {
     });
   }
 
-  const formattedFirstName = capitalizePersonName(first_name);
-  const formattedLastName = capitalizePersonName(last_name);
+  const formattedFirstName = first_name && String(first_name).trim()
+    ? capitalizePersonName(first_name)
+    : (is_unidentified ? 'Unidentified' : 'Emergency');
+  const formattedLastName = last_name && String(last_name).trim()
+    ? capitalizePersonName(last_name)
+    : (is_unidentified ? 'Pending ID' : (phone ? 'Patient' : 'Walk-In'));
 
   // Handle email: if patient has no email, generate a unique internal clinical account identifier
-  const cleanFirst = String(first_name).toLowerCase().replace(/[^a-z0-9]/g, '');
-  const cleanLast = String(last_name).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cleanFirst = String(formattedFirstName).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cleanLast = String(formattedLastName).toLowerCase().replace(/[^a-z0-9]/g, '');
   const randomSuffix = Math.random().toString(36).substring(2, 7);
   const effectiveEmail = (email && String(email).trim())
     ? String(email).toLowerCase().trim()
@@ -433,18 +457,21 @@ const registerPatient = handleAsync(async (req, res) => {
     await client.query('BEGIN');
 
     // Serialize concurrent registrations for the same patient identity or phone
-    const lockSeed = `patient_reg:${formattedFirstName.toLowerCase()}|${formattedLastName.toLowerCase()}|${date_of_birth}`;
+    const lockSeed = `patient_reg:${formattedFirstName.toLowerCase()}|${formattedLastName.toLowerCase()}|${effectiveDob || parsedEstimatedAge || 'emergency'}`;
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [lockSeed]);
 
     const allowDup = allow_duplicate === true || allow_duplicate === 'true';
-    const duplicates = await findDuplicatePatients(client, {
-      phone,
-      first_name: formattedFirstName,
-      last_name: formattedLastName,
-      date_of_birth,
-      insurance_number,
-      recentOnly: allowDup
-    });
+    const shouldCheckDup = !isEmergencyIntake || Boolean(phone && String(phone).trim().length >= 8) || Boolean(first_name && last_name && effectiveDob);
+    const duplicates = shouldCheckDup
+      ? await findDuplicatePatients(client, {
+          phone,
+          first_name: formattedFirstName,
+          last_name: formattedLastName,
+          date_of_birth: effectiveDob,
+          insurance_number,
+          recentOnly: allowDup
+        })
+      : [];
 
     if (duplicates.length > 0) {
       await client.query('ROLLBACK');
@@ -466,15 +493,50 @@ const registerPatient = handleAsync(async (req, res) => {
     );
     const userId = userResult.rows[0].id;
 
-    const patientResult = await client.query(
-      `INSERT INTO patients (user_id, first_name, last_name, date_of_birth, gender, phone, email, address, blood_type,
-        allergies, emergency_contact_name, emergency_contact_phone, insurance_number, medical_history)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
-      [userId, formattedFirstName, formattedLastName, date_of_birth, gender, phone || null,
-        effectiveEmail, address || null, blood_type || null, allergies || null,
-        emergency_contact_name || null, emergency_contact_phone || null,
-        insurance_number || null, medical_history || null]
+    let generatedTempMrn = null;
+    let resolvedLastName = formattedLastName;
+    if (is_unidentified) {
+      generatedTempMrn = await patientQrService.generateNextUnidentifiedId(client);
+      if (!last_name || !String(last_name).trim()) {
+        resolvedLastName = generatedTempMrn;
+      }
+    }
+
+    const isIncompleteEmergency = isEmergencyIntake && (
+      Boolean(is_unidentified) ||
+      !first_name || !String(first_name).trim() ||
+      !last_name || !String(last_name).trim() ||
+      (!effectiveDob && (parsedEstimatedAge === null || Number.isNaN(parsedEstimatedAge))) ||
+      !effectiveGender || effectiveGender === 'unknown' ||
+      !phone || !String(phone).trim()
     );
+
+    const patientResult = isEmergencyIntake
+      ? await client.query(
+          `INSERT INTO patients (
+            user_id, first_name, last_name, date_of_birth, estimated_age, gender, phone, email, address, blood_type,
+            allergies, emergency_contact_name, emergency_contact_phone, insurance_number, medical_history,
+            is_unidentified, temporary_mrn, registration_incomplete, missing_fields_note
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING *`,
+          [
+            userId, formattedFirstName, resolvedLastName, effectiveDob,
+            Number.isFinite(parsedEstimatedAge) ? parsedEstimatedAge : null,
+            effectiveGender, phone || null, effectiveEmail, address || null, blood_type || null,
+            allergies || null, emergency_contact_name || null, emergency_contact_phone || null,
+            insurance_number || null, medical_history || null,
+            Boolean(is_unidentified), generatedTempMrn, isIncompleteEmergency,
+            missing_fields_note || (isIncompleteEmergency ? 'Registered under emergency fast-track; complete remaining demographics after stabilization' : null)
+          ]
+        )
+      : await client.query(
+          `INSERT INTO patients (user_id, first_name, last_name, date_of_birth, gender, phone, email, address, blood_type,
+            allergies, emergency_contact_name, emergency_contact_phone, insurance_number, medical_history)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+          [userId, formattedFirstName, resolvedLastName, effectiveDob, effectiveGender, phone || null,
+            effectiveEmail, address || null, blood_type || null, allergies || null,
+            emergency_contact_name || null, emergency_contact_phone || null,
+            insurance_number || null, medical_history || null]
+        );
 
     const patientRow = patientResult.rows[0];
     const qrIdentity = await patientQrService.ensurePatientQrIdentity(client, {
@@ -559,6 +621,21 @@ const registerPatient = handleAsync(async (req, res) => {
            VALUES ('encounter', $1, NULL, $2, $3, $4)`,
           [initialEncounter.id, encStatus, req.user.id, `Patient registered via ${pathway.toUpperCase()} pathway`]
         );
+
+        if (pathway === 'emergency') {
+          try {
+            const alertReason = chief_complaint
+              ? String(chief_complaint).trim()
+              : `Emergency ${patientRow.temporary_mrn || patientQrService.formatMrn(patientRow.id)} arrival — immediate triage required`;
+            await client.query(
+              `INSERT INTO emergency_alerts (encounter_id, patient_id, priority, reason, status, created_by)
+               VALUES ($1, $2, 'emergency', $3, 'active', $4)`,
+              [initialEncounter.id, patientRow.id, alertReason, req.user.id]
+            );
+          } catch (_) {
+            // Non-blocking if alert table is mocked in tests
+          }
+        }
       }
     } catch (invErr) {
       console.warn('Auto invoice/encounter creation deferred:', invErr.message);
@@ -566,10 +643,36 @@ const registerPatient = handleAsync(async (req, res) => {
 
     await client.query('COMMIT');
 
+    if (normalizedPathway === 'emergency' && initialEncounter) {
+      const displayName = patientRow.temporary_mrn
+        ? `${patientRow.temporary_mrn} (${patientRow.first_name} ${patientRow.last_name})`
+        : `${patientRow.first_name} ${patientRow.last_name}`.trim();
+      notifyRoles({
+        roles: ['nurse', 'doctor', 'hospital_manager'],
+        patientId: patientRow.id,
+        type: 'alert',
+        title: 'Emergency Patient Sent to Triage',
+        message: `${displayName} (${initialEncounter.encounter_number}) arrived via Emergency Intake (fees deferred) and is waiting in Emergency Triage.`,
+        metadata: {
+          encounter_id: initialEncounter.id,
+          encounter_number: initialEncounter.encounter_number,
+          priority: 'emergency',
+          temporary_mrn: patientRow.temporary_mrn || null,
+          stage: 'triage'
+        },
+        excludeUserId: req.user.id
+      }).catch(() => {});
+    }
+
     // Return both top-level and nested .patient for compatibility with all frontend workflows
+    const computedMrn = patientRow.mrn || patientRow.temporary_mrn || patientQrService.formatMrn(patientRow.id);
     const responseData = {
       ...patientRow,
-      patient: patientRow,
+      mrn: computedMrn,
+      patient: {
+        ...patientRow,
+        mrn: computedMrn
+      },
       invoice: autoInvoice,
       registration_invoice: autoInvoice,
       encounter: initialEncounter,
@@ -635,12 +738,53 @@ const updatePatient = handleAsync(async (req, res) => {
   if (typeof updates.last_name === 'string' && updates.last_name.trim()) {
     updates.last_name = capitalizePersonName(updates.last_name);
   }
+  if (updates.date_of_birth === '') {
+    updates.date_of_birth = null;
+  }
+  if (updates.estimated_age !== undefined) {
+    updates.estimated_age =
+      updates.estimated_age === null || updates.estimated_age === ''
+        ? null
+        : parseInt(updates.estimated_age, 10);
+  }
+  if (typeof updates.gender === 'string') {
+    updates.gender = updates.gender.toLowerCase();
+  }
 
   const existingRes = await pool.query('SELECT * FROM patients WHERE id = $1', [id]);
   if (existingRes.rows.length === 0) {
     return sendError(res, 'Patient not found', 404);
   }
   const previousRow = existingRes.rows[0];
+
+  // Auto-resolve temporary/unidentified/incomplete flags once core demographics are completed
+  const nextFirst = updates.first_name ?? previousRow.first_name;
+  const nextLast = updates.last_name ?? previousRow.last_name;
+  const nextDob = 'date_of_birth' in updates ? updates.date_of_birth : previousRow.date_of_birth;
+  const nextEstAge = 'estimated_age' in updates ? updates.estimated_age : previousRow.estimated_age;
+  const nextGender = updates.gender ?? previousRow.gender;
+  const nextPhone = 'phone' in updates ? updates.phone : previousRow.phone;
+
+  const stillPlaceholderName =
+    !nextFirst ||
+    ['unidentified', 'emergency'].includes(String(nextFirst).trim().toLowerCase()) ||
+    !nextLast ||
+    /^UNIDENTIFIED-/i.test(String(nextLast).trim()) ||
+    ['emergency patient', 'pending id', 'walk-in', 'patient'].includes(String(nextLast).trim().toLowerCase());
+
+  if (previousRow.is_unidentified && !stillPlaceholderName && !('is_unidentified' in updates)) {
+    updates.is_unidentified = false;
+  }
+
+  if (!('registration_incomplete' in updates) && (previousRow.registration_incomplete || previousRow.is_unidentified)) {
+    const hasAgeOrDob = Boolean(nextDob) || (nextEstAge !== null && nextEstAge !== undefined && nextEstAge !== '');
+    const hasKnownGender = Boolean(nextGender) && String(nextGender).toLowerCase() !== 'unknown';
+    const hasPhone = Boolean(nextPhone && String(nextPhone).trim());
+    updates.registration_incomplete = Boolean(stillPlaceholderName || !hasAgeOrDob || !hasKnownGender || !hasPhone);
+    if (!updates.registration_incomplete && !('missing_fields_note' in updates)) {
+      updates.missing_fields_note = null;
+    }
+  }
 
   const setClause = Object.keys(updates)
     .map((key, index) => `${key} = $${index + 2}`)
@@ -793,14 +937,29 @@ const lookupPatientByIdentifier = handleAsync(async (req, res) => {
     numericId = parseInt(patMatch[1], 10);
   }
 
-  // Check 1: By barcode log
+  // Check 1: By barcode log or temporary emergency MRN (e.g. UNIDENTIFIED-001 or TEMP-...)
   let patientId = null;
+  let linkedFromTempMrn = null;
   const barcodeRes = await pool.query(
     'SELECT patient_id FROM patient_wristband_logs WHERE wristband_barcode = $1 LIMIT 1',
     [raw]
   );
   if (barcodeRes.rows.length > 0) {
     patientId = barcodeRes.rows[0].patient_id;
+  } else if (/^(?:UNIDENTIFIED|TEMP)-/i.test(raw)) {
+    const tempRes = await pool.query(
+      'SELECT id, status, linked_patient_id, temporary_mrn FROM patients WHERE temporary_mrn ILIKE $1 LIMIT 1',
+      [raw]
+    );
+    if (tempRes.rows.length > 0) {
+      const matched = tempRes.rows[0];
+      if (matched.status === 'merged' && matched.linked_patient_id) {
+        patientId = matched.linked_patient_id;
+        linkedFromTempMrn = matched.temporary_mrn;
+      } else {
+        patientId = matched.id;
+      }
+    }
   } else if (numericId) {
     patientId = numericId;
   }
@@ -810,6 +969,13 @@ const lookupPatientByIdentifier = handleAsync(async (req, res) => {
     const pRes = await pool.query('SELECT * FROM patients WHERE id = $1', [patientId]);
     if (pRes.rows.length > 0) {
       patient = pRes.rows[0];
+      if (patient.status === 'merged' && patient.linked_patient_id) {
+        linkedFromTempMrn = patient.temporary_mrn || linkedFromTempMrn;
+        const permRes = await pool.query('SELECT * FROM patients WHERE id = $1', [patient.linked_patient_id]);
+        if (permRes.rows.length > 0) {
+          patient = permRes.rows[0];
+        }
+      }
     }
   }
 
@@ -1314,6 +1480,485 @@ const recordWristbandPrinted = handleAsync(async (req, res) => {
   });
 });
 
+const emergencyRegisterPatient = handleAsync(async (req, res) => {
+  const data = toSnakeCase(req.body || {});
+  const mode = String(data.mode || (data.existing_patient_id ? 'existing' : 'identified')).toLowerCase().trim();
+  const existingPatientId = data.existing_patient_id ? parseInt(data.existing_patient_id, 10) : null;
+  const parsedEstimatedAge =
+    data.estimated_age !== undefined && data.estimated_age !== null && String(data.estimated_age).trim() !== ''
+      ? Math.max(0, Math.min(130, parseInt(data.estimated_age, 10)))
+      : null;
+  const effectiveDob = data.date_of_birth && !isNaN(Date.parse(data.date_of_birth)) ? data.date_of_birth : null;
+  const effectiveGender = data.gender && ['male', 'female', 'other', 'unknown'].includes(String(data.gender).toLowerCase())
+    ? String(data.gender).toLowerCase()
+    : 'unknown';
+  const chiefComplaint = String(data.chief_complaint || data.condition_description || '').trim();
+  const allowDup = data.allow_duplicate === true || data.allow_duplicate === 'true';
+
+  if (mode === 'existing' && (!Number.isSafeInteger(existingPatientId) || existingPatientId < 1)) {
+    return sendError(res, 'Valid existing_patient_id is required for existing emergency check-in', 400);
+  }
+
+  if (mode === 'identified') {
+    const hasAnyField = Boolean(
+      (data.first_name && String(data.first_name).trim()) ||
+      (data.last_name && String(data.last_name).trim()) ||
+      (data.phone && String(data.phone).trim()) ||
+      chiefComplaint ||
+      parsedEstimatedAge !== null ||
+      effectiveDob
+    );
+    if (!hasAnyField) {
+      return sendError(res, 'Provide at least one detail (name, phone, approximate age/DOB, or chief complaint) or use Unidentified mode', 400);
+    }
+  }
+
+  const idempotencyKey = req.get('X-Idempotency-Key') || data.idempotency_key || null;
+  const idem = claimIdempotencyKey('emergency_reg', req.user?.id, idempotencyKey);
+  if (idem.conflict) {
+    if (idem.reason === 'in_progress') {
+      return res.status(409).json({
+        success: false,
+        code: 'SUBMISSION_IN_PROGRESS',
+        message: 'Emergency intake is already being processed.'
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'Emergency registration already completed.',
+      data: idem.data || {}
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    let patientRow = null;
+    let encounter = null;
+    let invoice = null;
+    let qrIdentity = null;
+    let existingActiveEncounter = false;
+    let alertRecord = null;
+    let tempId = null;
+
+    if (mode === 'existing' && existingPatientId) {
+      const pRes = await client.query('SELECT * FROM patients WHERE id = $1 FOR UPDATE', [existingPatientId]);
+      if (!pRes.rows.length) {
+        await client.query('ROLLBACK');
+        releaseIdempotencyKey(idem.compositeKey);
+        return sendError(res, 'Existing patient record not found', 404);
+      }
+      patientRow = pRes.rows[0];
+      if (patientRow.status === 'merged' && patientRow.linked_patient_id) {
+        const permRes = await client.query('SELECT * FROM patients WHERE id = $1 FOR UPDATE', [patientRow.linked_patient_id]);
+        if (permRes.rows.length) {
+          patientRow = permRes.rows[0];
+        }
+      }
+
+      const activeEncRes = await client.query(
+        `SELECT * FROM patient_encounters
+         WHERE patient_id = $1
+           AND UPPER(COALESCE(status, '')) NOT IN ('COMPLETED', 'DISCHARGED', 'CANCELLED', 'PAID', 'NO_SHOW', 'REFERRED')
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [patientRow.id]
+      );
+
+      if (activeEncRes.rows.length) {
+        encounter = activeEncRes.rows[0];
+        existingActiveEncounter = true;
+        const curStatus = String(encounter.status || '').toUpperCase();
+        const nextStatus = curStatus === 'REGISTERED' ? 'waiting_for_triage' : encounter.status;
+        const updEnc = await client.query(
+          `UPDATE patient_encounters
+           SET encounter_type = 'emergency',
+               intake_pathway = 'emergency',
+               billing_status = COALESCE(NULLIF(billing_status, 'pending'), 'deferred'),
+               status = $2,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1 RETURNING *`,
+          [encounter.id, nextStatus]
+        );
+        encounter = updEnc.rows[0];
+
+        if (curStatus === 'REGISTERED') {
+          await client.query(
+            `INSERT INTO workflow_status_history (entity_type, entity_id, from_status, to_status, changed_by, notes)
+             VALUES ('encounter', $1, $2, 'waiting_for_triage', $3, 'Upgraded to immediate Emergency Triage queue')`,
+            [encounter.id, encounter.status, req.user.id]
+          );
+        }
+      }
+    } else {
+      const formattedFirstName = mode === 'unidentified'
+        ? 'Unidentified'
+        : (data.first_name && String(data.first_name).trim() ? capitalizePersonName(data.first_name) : 'Emergency');
+
+      if (mode === 'unidentified') {
+        tempId = await patientQrService.generateNextUnidentifiedId(client);
+      }
+
+      const formattedLastName = mode === 'unidentified'
+        ? tempId
+        : (data.last_name && String(data.last_name).trim()
+            ? capitalizePersonName(data.last_name)
+            : (data.phone ? 'Patient' : 'Walk-In'));
+
+      if (mode === 'identified' && !allowDup) {
+        const dupCandidates = await findDuplicatePatients(client, {
+          phone: data.phone,
+          first_name: data.first_name ? formattedFirstName : null,
+          last_name: data.last_name ? formattedLastName : null,
+          date_of_birth: effectiveDob
+        });
+        if (dupCandidates.length > 0) {
+          await client.query('ROLLBACK');
+          releaseIdempotencyKey(idem.compositeKey);
+          const top = dupCandidates[0];
+          return res.status(409).json({
+            success: false,
+            code: 'DUPLICATE_PATIENT',
+            message: `Existing patient matched: ${top.first_name} ${top.last_name} (${top.mrn}). Use this existing patient for faster emergency check-in, or confirm creating a separate record.`,
+            data: { duplicates: dupCandidates }
+          });
+        }
+      }
+
+      const randomSuffix = Math.random().toString(36).substring(2, 7);
+      const effectiveEmail = `emg.${Date.now().toString(36)}.${randomSuffix}@hospital.local`;
+      const hashedPassword = await bcrypt.hash(Math.random().toString(36).slice(-10) + 'A1!', 10);
+      const userResult = await client.query(
+        'INSERT INTO users (email, password_hash, role) VALUES ($1, $2, $3) RETURNING id',
+        [effectiveEmail, hashedPassword, 'patient']
+      );
+      const userId = userResult.rows[0].id;
+
+      const missingNotes = [];
+      if (mode === 'unidentified') missingNotes.push('Identity unknown');
+      if (!data.first_name && mode !== 'unidentified') missingNotes.push('First name');
+      if (!data.last_name && mode !== 'unidentified') missingNotes.push('Last name');
+      if (!effectiveDob && parsedEstimatedAge === null) missingNotes.push('DOB/Age');
+      if (effectiveGender === 'unknown') missingNotes.push('Sex');
+      if (!data.phone) missingNotes.push('Contact phone');
+      missingNotes.push('Full demographics/address & deferred fee');
+
+      const insPat = await client.query(
+        `INSERT INTO patients (
+          user_id, first_name, last_name, date_of_birth, estimated_age, gender,
+          phone, email, blood_type, allergies, emergency_contact_name, emergency_contact_phone,
+          is_unidentified, temporary_mrn, registration_incomplete, missing_fields_note
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, $15)
+        RETURNING *`,
+        [
+          userId,
+          formattedFirstName,
+          formattedLastName,
+          effectiveDob,
+          Number.isFinite(parsedEstimatedAge) ? parsedEstimatedAge : null,
+          effectiveGender,
+          data.phone ? String(data.phone).trim() : null,
+          effectiveEmail,
+          data.blood_type || null,
+          data.allergies || (mode === 'unidentified' ? 'Unknown (Emergency Trauma)' : null),
+          data.emergency_contact_name || null,
+          data.emergency_contact_phone || null,
+          mode === 'unidentified',
+          tempId,
+          missingNotes.join(', ')
+        ]
+      );
+      patientRow = insPat.rows[0];
+    }
+
+    qrIdentity = await patientQrService.ensurePatientQrIdentity(client, {
+      patientId: patientRow.id,
+      actorUserId: req.user.id,
+      req
+    });
+
+    if (!encounter) {
+      const encRes = await client.query(
+        `INSERT INTO patient_encounters (patient_id, encounter_type, status, created_by, intake_pathway, billing_status)
+         VALUES ($1, 'emergency', 'waiting_for_triage', $2, 'emergency', 'deferred')
+         RETURNING *`,
+        [patientRow.id, req.user.id]
+      );
+      encounter = encRes.rows[0];
+      const encNumber = `ENC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(encounter.id).padStart(4, '0')}`;
+      await client.query(`UPDATE patient_encounters SET encounter_number = $1 WHERE id = $2`, [encNumber, encounter.id]);
+      encounter.encounter_number = encNumber;
+
+      await client.query(
+        `INSERT INTO workflow_status_history (entity_type, entity_id, from_status, to_status, changed_by, notes)
+         VALUES ('encounter', $1, NULL, 'waiting_for_triage', $2, $3)`,
+        [
+          encounter.id,
+          req.user.id,
+          mode === 'unidentified'
+            ? `Unidentified emergency arrival (${tempId}) routed immediately to emergency triage (billing deferred)`
+            : `Fast emergency intake routed immediately to emergency triage (billing deferred)`
+        ]
+      );
+
+      // Defer 50 ETB registration card fee cleanly without blocking triage
+      try {
+        const invRes = await client.query(
+          `INSERT INTO invoices (patient_id, encounter_id, subtotal, tax, discount, total_amount, status, notes, intake_pathway)
+           VALUES ($1, $2, 50.00, 0.00, 0.00, 50.00, 'deferred', $3, 'emergency')
+           RETURNING *`,
+          [
+            patientRow.id,
+            encounter.id,
+            mode === 'unidentified'
+              ? `Emergency Unidentified (${tempId}) - Card Fee Deferred until Clinical Stabilization`
+              : 'Emergency Fast-Track Intake - Card Fee Deferred until Clinical Stabilization'
+          ]
+        );
+        invoice = invRes.rows[0];
+        if (invoice) {
+          await client.query(
+            `INSERT INTO invoice_items (invoice_id, patient_id, description, quantity, unit_price, source_type, source_id)
+             VALUES ($1, $2, 'Patient Registration Fee (Deferred)', 1, 50.00, 'other', $3)`,
+            [invoice.id, patientRow.id, invoice.id]
+          );
+        }
+      } catch (invErr) {
+        console.warn('Deferred emergency invoice warning:', invErr.message);
+      }
+    }
+
+    // Create/ensure active emergency alert
+    try {
+      const existingAlert = await client.query(
+        `SELECT * FROM emergency_alerts WHERE encounter_id = $1 AND status != 'resolved' LIMIT 1`,
+        [encounter.id]
+      );
+      if (existingAlert.rows.length) {
+        alertRecord = existingAlert.rows[0];
+      } else {
+        const displayId = tempId || patientQrService.formatMrn(patientRow.id);
+        const alertReason = chiefComplaint || `Emergency walk-in arrival (${displayId}) — immediate triage required`;
+        const alertIns = await client.query(
+          `INSERT INTO emergency_alerts (encounter_id, patient_id, department_id, priority, reason, status, created_by)
+           VALUES ($1, $2, $3, 'emergency', $4, 'active', $5) RETURNING *`,
+          [encounter.id, patientRow.id, data.department_id ? parseInt(data.department_id, 10) : null, alertReason, req.user.id]
+        );
+        alertRecord = alertIns.rows[0];
+      }
+    } catch (alErr) {
+      console.warn('Emergency alert creation skipped:', alErr.message);
+    }
+
+    // Create or update preliminary triage entry with emergency priority & chief complaint when provided so queue renders priority #1
+    if (chiefComplaint) {
+      try {
+        const existingTri = await client.query('SELECT id FROM triage_assessments WHERE encounter_id = $1 LIMIT 1', [encounter.id]);
+        if (!existingTri.rows.length) {
+          await client.query(
+            `INSERT INTO triage_assessments (encounter_id, patient_id, chief_complaint, preliminary_observations, priority, assessed_by)
+             VALUES ($1, $2, $3, $4, 'emergency', $5)`,
+            [
+              encounter.id,
+              patientRow.id,
+              chiefComplaint,
+              mode === 'unidentified' ? `Temporary ID: ${tempId}` : 'Emergency Reception Fast-Track Arrival',
+              req.user.id
+            ]
+          );
+        }
+      } catch (triErr) {
+        console.warn('Emergency triage stub creation skipped:', triErr.message);
+      }
+    }
+
+    await client.query('COMMIT');
+
+    const resolvedMrn = patientRow.temporary_mrn || patientQrService.formatMrn(patientRow.id);
+    const enrichedPatient = { ...patientRow, mrn: resolvedMrn };
+    const responsePayload = {
+      mode,
+      tempMrn: patientRow.temporary_mrn || null,
+      temporary_id: patientRow.temporary_mrn || null,
+      existingActiveEncounter,
+      patient: enrichedPatient,
+      encounter,
+      invoice,
+      alert: alertRecord,
+      qr: qrIdentity
+    };
+
+    completeIdempotencyKey(idem.compositeKey, responsePayload);
+
+    await writeAuditLog({
+      req,
+      res,
+      action: mode === 'unidentified' ? 'EMERGENCY_UNIDENTIFIED_REGISTERED' : mode === 'existing' ? 'EMERGENCY_EXISTING_CHECKIN' : 'EMERGENCY_IDENTIFIED_REGISTERED',
+      entityType: 'patient',
+      entityId: patientRow.id,
+      newValues: {
+        mode,
+        mrn: resolvedMrn,
+        temporary_mrn: patientRow.temporary_mrn || null,
+        encounter_id: encounter.id,
+        encounter_number: encounter.encounter_number,
+        billing_status: 'deferred',
+        registration_incomplete: Boolean(patientRow.registration_incomplete)
+      }
+    });
+
+    if (alertRecord) {
+      try {
+        socketService.broadcast('emergency:alert', {
+          type: 'emergency_alert',
+          alert: {
+            ...alertRecord,
+            encounter_number: encounter.encounter_number,
+            first_name: patientRow.first_name,
+            last_name: patientRow.last_name,
+            gender: patientRow.gender,
+            phone: patientRow.phone
+          },
+          timestamp: new Date().toISOString()
+        });
+      } catch (_) {}
+    }
+
+    notifyRoles({
+      roles: ['nurse', 'doctor', 'hospital_manager'],
+      patientId: patientRow.id,
+      type: 'alert',
+      title: mode === 'unidentified' ? `Emergency Arrival: ${tempId}` : 'Emergency Patient Sent to Triage',
+      message: `${patientRow.first_name} ${patientRow.last_name} (${resolvedMrn}) — ${encounter.encounter_number} is in Emergency Triage (${chiefComplaint || 'Immediate assessment needed'}; fees deferred).`,
+      metadata: {
+        encounter_id: encounter.id,
+        encounter_number: encounter.encounter_number,
+        priority: 'emergency',
+        temporary_mrn: patientRow.temporary_mrn || null,
+        stage: 'triage'
+      },
+      excludeUserId: req.user.id
+    }).catch(() => {});
+
+    sendSuccess(res, responsePayload, 'Emergency patient routed to Emergency Triage immediately', mode === 'existing' ? 200 : 201);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    releaseIdempotencyKey(idem.compositeKey);
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+const getIncompleteEmergencyPatients = handleAsync(async (req, res) => {
+  const result = await pool.query(`
+    SELECT
+      p.*,
+      COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,
+      CONCAT('PAT-', LPAD(p.id::text, 4, '0')) AS permanent_mrn,
+      latest_enc.id AS latest_encounter_id,
+      latest_enc.encounter_number AS latest_encounter_number,
+      latest_enc.status AS latest_encounter_status,
+      latest_enc.encounter_type AS latest_encounter_type,
+      latest_enc.created_at AS latest_encounter_at,
+      inv.id AS deferred_invoice_id,
+      inv.total_amount AS deferred_amount,
+      inv.status AS deferred_invoice_status
+    FROM patients p
+    LEFT JOIN LATERAL (
+      SELECT id, encounter_number, status, encounter_type, created_at
+      FROM patient_encounters pe
+      WHERE pe.patient_id = p.id
+      ORDER BY pe.created_at DESC
+      LIMIT 1
+    ) latest_enc ON true
+    LEFT JOIN LATERAL (
+      SELECT id, total_amount, status
+      FROM invoices i
+      WHERE i.patient_id = p.id AND i.status = 'deferred'
+      ORDER BY i.created_at DESC
+      LIMIT 1
+    ) inv ON true
+    WHERE COALESCE(p.status, 'active') != 'merged'
+      AND (p.is_unidentified = true OR p.registration_incomplete = true OR p.temporary_mrn IS NOT NULL)
+    ORDER BY p.is_unidentified DESC, p.created_at DESC
+    LIMIT 100
+  `);
+
+  const rows = result.rows.map((row) => sanitizePatientRowForRole(row, req.user?.role));
+  sendSuccess(res, { patients: rows, count: rows.length }, 'Incomplete emergency registrations retrieved');
+});
+
+const linkTemporaryIdentity = handleAsync(async (req, res) => {
+  const tempPatientId = parseInt(req.params.id, 10);
+  const data = toSnakeCase(req.body || {});
+  const permanentPatientId = parseInt(data.permanent_patient_id, 10);
+  const reason = String(data.reason || 'Temporary emergency record linked to verified permanent patient record').trim();
+  const mergeMissingFields = data.merge_missing_fields !== false;
+
+  if (!Number.isSafeInteger(tempPatientId) || tempPatientId < 1 || !Number.isSafeInteger(permanentPatientId) || permanentPatientId < 1) {
+    return sendError(res, 'Valid temporary and permanent patient IDs are required', 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await patientQrService.linkTemporaryPatientToPermanent(client, {
+      tempPatientId,
+      permanentPatientId,
+      actorUserId: req.user.id,
+      reason,
+      mergeMissingFields,
+      req
+    });
+    await client.query('COMMIT');
+
+    await writeAuditLog({
+      req,
+      res,
+      action: 'PATIENT_IDENTITY_LINKED',
+      entityType: 'patient',
+      entityId: permanentPatientId,
+      oldValues: {
+        temp_patient_id: tempPatientId,
+        temporary_mrn: result.temporaryMrn
+      },
+      newValues: {
+        permanent_patient_id: permanentPatientId,
+        permanent_mrn: result.permanentPatient.mrn,
+        reason,
+        transferred_records: result.transferredRecords
+      }
+    });
+
+    resolvePatientSummary(permanentPatientId).then((pat) => {
+      notifyRoles({
+        roles: ['nurse', 'doctor', 'receptionist'],
+        patientId: permanentPatientId,
+        type: 'system',
+        title: 'Emergency Identity Linked',
+        message: `Temporary record ${result.temporaryMrn || '#' + tempPatientId} has been linked to ${pat.name} (${result.permanentPatient.mrn}). All clinical & billing records preserved.`,
+        metadata: {
+          temp_patient_id: tempPatientId,
+          temporary_mrn: result.temporaryMrn,
+          permanent_patient_id: permanentPatientId
+        },
+        excludeUserId: req.user.id
+      }).catch(() => {});
+    }).catch(() => {});
+
+    sendSuccess(res, result, 'Temporary emergency record successfully linked to permanent patient profile');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.statusCode) {
+      return sendError(res, err.message, err.statusCode);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
 module.exports = {
   getAllPatients,
   getPatientById,
@@ -1334,5 +1979,8 @@ module.exports = {
   getPatientQrHistory,
   getQrAuditStats,
   getQrAuditEvents,
-  registerEmergencyUnidentified
+  registerEmergencyUnidentified,
+  emergencyRegisterPatient,
+  getIncompleteEmergencyPatients,
+  linkTemporaryIdentity
 };

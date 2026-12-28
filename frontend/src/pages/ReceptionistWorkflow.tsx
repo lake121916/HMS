@@ -19,15 +19,22 @@ import { TablePagination, useClientPagination } from '../components/common/Table
 import QueueTokenTicket, { QueueTicketData } from '../components/queue/QueueTokenTicket';
 import PatientWristbandModal from '../components/PatientWristbandModal';
 import PatientRegistrationModal from '../components/PatientRegistrationModal';
+import EmergencyRegistrationModal from '../components/EmergencyRegistrationModal';
+import EmergencyCompletionModal from '../components/EmergencyCompletionModal';
 import { formatVisitDate, formatVisitType, getVisitHistoryStatusBadge, VisitHistoryEntry } from '../components/reception/VisitHistoryPanel';
 import { useToast } from '../contexts/ToastContext';
 
 interface Patient {
   id: number;
   mrn?: string;
+  temporary_mrn?: string | null;
+  is_unidentified?: boolean;
+  registration_incomplete?: boolean;
+  missing_fields_note?: string | null;
+  estimated_age?: number | null;
   first_name: string;
   last_name: string;
-  date_of_birth?: string;
+  date_of_birth?: string | null;
   gender?: string;
   phone?: string;
   email?: string;
@@ -60,14 +67,20 @@ interface Encounter {
   encounter_number: string;
   patient_id: number;
   encounter_type?: string;
+  intake_pathway?: string;
+  billing_status?: string;
   department_name?: string;
   status: string;
   first_name: string;
   last_name: string;
   phone?: string;
   date_of_birth?: string;
+  estimated_age?: number | null;
   gender?: string;
   mrn?: string;
+  temporary_mrn?: string | null;
+  is_unidentified?: boolean;
+  registration_incomplete?: boolean;
   queue_token?: string | null;
   created_at: string;
   updated_at?: string;
@@ -214,7 +227,7 @@ const formatShortVisitDate = (isoDate?: string | null): string => {
   }).format(d);
 };
 
-const formatCompactPatientMeta = (mrnLabel: string, dob?: string, gender?: string): string => {
+const formatCompactPatientMeta = (mrnLabel: string, dob?: string | null, gender?: string | null): string => {
   const parts = [mrnLabel];
   if (dob) {
     const parsed = new Date(dob);
@@ -230,7 +243,7 @@ const formatCompactPatientMeta = (mrnLabel: string, dob?: string, gender?: strin
   return parts.join(' · ');
 };
 
-const computePatientAgeLabel = (dob?: string): string => {
+const computePatientAgeLabel = (dob?: string | null): string => {
   if (!dob) return 'Age N/A';
   const parsed = new Date(dob);
   if (Number.isNaN(parsed.getTime())) return 'Age N/A';
@@ -312,6 +325,9 @@ const ReceptionistWorkflow: React.FC = () => {
   const [printTicket, setPrintTicket] = useState<QueueTicketData | null>(null);
   const [wristbandPatient, setWristbandPatient] = useState<any | null>(null);
   const [showRegForm, setShowRegForm] = useState(false);
+  const [showEmergencyModal, setShowEmergencyModal] = useState(false);
+  const [completionTarget, setCompletionTarget] = useState<Patient | null>(null);
+  const [incompleteEmergencyPatients, setIncompleteEmergencyPatients] = useState<Patient[]>([]);
   const [regSuccessNotice, setRegSuccessNotice] = useState('');
   const [busyEncounterId, setBusyEncounterId] = useState<number | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Encounter | null>(null);
@@ -333,6 +349,7 @@ const ReceptionistWorkflow: React.FC = () => {
   useEffect(() => {
     fetchEncounters();
     fetchInvoices();
+    fetchIncompleteEmergencyPatients();
   }, []);
 
   useEffect(() => {
@@ -437,12 +454,25 @@ const ReceptionistWorkflow: React.FC = () => {
     }
   };
 
+  const fetchIncompleteEmergencyPatients = async () => {
+    try {
+      const res = await api.get('/patients/emergency/incomplete');
+      const rows: Patient[] = res.data?.data?.patients || [];
+      setIncompleteEmergencyPatients(
+        rows.filter((p) => Boolean(p.is_unidentified || p.registration_incomplete || p.temporary_mrn))
+      );
+    } catch {
+      // ignore
+    }
+  };
+
   const handleRefreshAll = async () => {
     try {
       const [patRes] = await Promise.all([
         api.get('/patients?limit=50').catch(() => null),
         fetchEncounters(),
         fetchInvoices(),
+        fetchIncompleteEmergencyPatients(),
       ]);
       if (patRes?.data?.data?.patients) {
         setPatients(patRes.data.data.patients);
@@ -528,8 +558,16 @@ const ReceptionistWorkflow: React.FC = () => {
         { headers: { 'X-Idempotency-Key': idemKey } }
       );
       const encounter = encRes.data.data.encounter;
-      await api.post(`/encounters/${encounter.id}/send-to-triage`);
-      showToast('success', `Visit ${encounter.encounter_number} created & sent to triage!`);
+      const encStatus = String(encounter?.status || '').toUpperCase();
+      if (encStatus !== 'WAITING_FOR_TRIAGE' && encStatus !== 'IN_TRIAGE') {
+        await api.post(`/encounters/${encounter.id}/send-to-triage`);
+      }
+      showToast(
+        'success',
+        encounterType === 'emergency'
+          ? `Emergency Visit ${encounter.encounter_number} sent immediately to Emergency Triage (fees deferred)!`
+          : `Visit ${encounter.encounter_number} created & sent to triage!`
+      );
       setSelectedPatient(null);
       await handleRefreshAll();
       await printOrReprintTicket(patientId, encounter.id);
@@ -763,7 +801,34 @@ const ReceptionistWorkflow: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap" />
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowEmergencyModal(true)}
+            className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-extrabold shadow-sm shadow-rose-600/25 inline-flex items-center gap-2 transition cursor-pointer"
+          >
+            <Siren className="w-4 h-4" />
+            <span>Emergency Intake</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowStartVisitModal(true)}
+            className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold shadow-2xs inline-flex items-center gap-2 transition cursor-pointer"
+          >
+            <Search className="w-4 h-4 text-primary" />
+            <span>Start Visit</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowRegForm(true)}
+            className="h-10 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-bold shadow-sm shadow-primary/20 inline-flex items-center gap-2 transition cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>New Patient</span>
+          </button>
+        </div>
       </div>
 
       {/* 4 KPI Summary Cards */}
@@ -899,6 +964,44 @@ const ReceptionistWorkflow: React.FC = () => {
             <span>{regSuccessNotice}</span>
           </div>
           <button type="button" onClick={() => setRegSuccessNotice('')} className="text-green-700 dark:text-green-300 hover:opacity-75">×</button>
+        </div>
+      )}
+
+      {/* Unidentified / Incomplete Emergency Registrations Follow-Up Bar */}
+      {incompleteEmergencyPatients.length > 0 && (
+        <div className="rounded-2xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/85 dark:bg-amber-950/35 p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-200">
+              <Siren className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>
+                {incompleteEmergencyPatients.length} Emergency Intake{incompleteEmergencyPatients.length > 1 ? 's' : ''} Pending Profile Completion / Identity Linking
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              Update demographics or link to permanent patient once stabilized (no duplicate encounters)
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {incompleteEmergencyPatients.slice(0, 6).map((ip) => {
+              const label = ip.temporary_mrn || ip.mrn || `PAT-${ip.id}`;
+              return (
+                <button
+                  key={ip.id}
+                  type="button"
+                  onClick={() => setCompletionTarget(ip)}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300/80 dark:border-amber-700 hover:border-primary text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 shadow-2xs transition cursor-pointer"
+                >
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                    ip.is_unidentified ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200' : 'bg-amber-100 text-amber-800'
+                  }`}>
+                    {label}
+                  </span>
+                  <span>{ip.first_name} {ip.last_name}</span>
+                  <span className="text-primary font-bold">Complete / Link →</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1142,8 +1245,19 @@ const ReceptionistWorkflow: React.FC = () => {
                             {getInitials(enc.first_name, enc.last_name)}
                           </div>
                           <div className="min-w-0">
-                            <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                              {enc.first_name} {enc.last_name}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                                {enc.first_name} {enc.last_name}
+                              </span>
+                              {(enc.is_unidentified || enc.registration_incomplete) && (
+                                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                  enc.is_unidentified
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                }`}>
+                                  {enc.is_unidentified ? 'Temp ID' : 'Incomplete Info'}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
                               {formatCompactPatientMeta(
@@ -1223,6 +1337,33 @@ const ReceptionistWorkflow: React.FC = () => {
                                 <Eye className="w-3.5 h-3.5 text-primary" />
                                 <span>Intake &amp; Triage Details</span>
                               </button>
+
+                              {(enc.is_unidentified || enc.registration_incomplete || enc.temporary_mrn) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    const matched = patientById.get(enc.patient_id) || ({
+                                      id: enc.patient_id,
+                                      mrn: enc.mrn,
+                                      temporary_mrn: enc.temporary_mrn,
+                                      is_unidentified: enc.is_unidentified,
+                                      registration_incomplete: enc.registration_incomplete,
+                                      first_name: enc.first_name,
+                                      last_name: enc.last_name,
+                                      date_of_birth: enc.date_of_birth,
+                                      estimated_age: enc.estimated_age,
+                                      gender: enc.gender,
+                                      phone: enc.phone
+                                    } as Patient);
+                                    setCompletionTarget(matched);
+                                  }}
+                                  className="w-full px-3.5 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-50/70 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  <span>Complete / Link Identity</span>
+                                </button>
+                              )}
 
                               {canSendTriage && (
                                 <button
@@ -1992,13 +2133,16 @@ const ReceptionistWorkflow: React.FC = () => {
                           >
                             {selectedPatientInvoice.status === 'paid'
                               ? 'Paid ✓'
-                              : (selectedPatientInvoice.notes || '').includes('CBHI')
-                                ? 'CBHI Waived ✓'
-                                : 'Pending Cashier'}
+                              : selectedPatientInvoice.status === 'deferred'
+                                ? 'Deferred (Emergency Care First)'
+                                : (selectedPatientInvoice.notes || '').includes('CBHI')
+                                  ? 'CBHI Waived ✓'
+                                  : 'Pending Cashier'}
                           </span>
                         </div>
 
                         {selectedPatientInvoice.status !== 'paid' &&
+                          selectedPatientInvoice.status !== 'deferred' &&
                           !(selectedPatientInvoice.notes || '').includes('CBHI') && (
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
                               <button
@@ -2204,6 +2348,31 @@ const ReceptionistWorkflow: React.FC = () => {
           encounterId={wristbandPatient?.encounterId}
         />
       )}
+
+      {/* Fast Emergency Intake Modal */}
+      <EmergencyRegistrationModal
+        isOpen={showEmergencyModal}
+        onClose={() => setShowEmergencyModal(false)}
+        onSuccess={async ({ patient, encounter, tempMrn }) => {
+          setShowEmergencyModal(false);
+          const idLabel = tempMrn || patient?.mrn || `PAT-${patient?.id}`;
+          setRegSuccessNotice(
+            `Emergency patient ${patient?.first_name || ''} ${patient?.last_name || ''} (${idLabel}) routed immediately to Emergency Triage (${encounter?.encounter_number || ''}). Registration fee deferred.`
+          );
+          setTimeout(() => setRegSuccessNotice(''), 7000);
+          await handleRefreshAll();
+        }}
+      />
+
+      {/* Complete Missing Demographics or Link Permanent Patient Modal */}
+      <EmergencyCompletionModal
+        isOpen={Boolean(completionTarget)}
+        patient={completionTarget}
+        onClose={() => setCompletionTarget(null)}
+        onCompleted={() => {
+          handleRefreshAll();
+        }}
+      />
 
     </div>
   );

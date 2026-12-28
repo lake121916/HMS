@@ -8,13 +8,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   Plus, Search, Edit, Trash2, X, Eye, Users,
   CheckCircle2, Phone, User as UserIcon, Check,
-  MoreHorizontal, ChevronDown, Loader2, ArrowRight
+  MoreHorizontal, ChevronDown, Loader2, ArrowRight, Siren, Link2
 } from 'lucide-react';
 import { TablePagination } from '../components/common/TablePagination';
 import api from '../services/api';
 import PatientQRCode from '../components/PatientQRCode';
 import type { PatientCardData } from '../components/PatientIDCard';
 import PatientRegistrationModal from '../components/PatientRegistrationModal';
+import EmergencyRegistrationModal from '../components/EmergencyRegistrationModal';
+import EmergencyCompletionModal from '../components/EmergencyCompletionModal';
 import { useToast } from '../contexts/ToastContext';
 
 const MaleSymbolIcon: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5' }) => (
@@ -136,6 +138,8 @@ const PatientsPage: React.FC = () => {
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [showModal, setShowModal] = useState(false);
+  const [showEmergencyModal, setShowEmergencyModal] = useState(false);
+  const [completionTarget, setCompletionTarget] = useState<any | null>(null);
   const [viewModal, setViewModal] = useState(false);
   const [editing, setEditing] = useState<Patient | null>(null);
   const [viewing, setViewing] = useState<Patient | null>(null);
@@ -262,14 +266,24 @@ const PatientsPage: React.FC = () => {
 
         <div className="flex items-center gap-2.5 flex-wrap">
           {can('patients:create') && (
-            <button
-              type="button"
-              onClick={openAdd}
-              className="h-10 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Register Patient</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowEmergencyModal(true)}
+                className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Siren className="w-4 h-4" />
+                <span>Emergency Intake</span>
+              </button>
+              <button
+                type="button"
+                onClick={openAdd}
+                className="h-10 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Register Patient</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -828,10 +842,48 @@ const PatientsPage: React.FC = () => {
                   initialQr={viewingQr}
                 />
               </div>
+              {((viewing as any).is_unidentified || (viewing as any).registration_incomplete || (viewing as any).temporary_mrn) && can('patients:create') && (
+                <div className="col-span-2 pt-2 border-t border-border flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewModal(false);
+                      setCompletionTarget(viewing);
+                    }}
+                    className="h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Complete Demographics or Link Permanent Patient</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
+
+      <EmergencyRegistrationModal
+        isOpen={showEmergencyModal}
+        onClose={() => setShowEmergencyModal(false)}
+        onSuccess={({ patient }) => {
+          setShowEmergencyModal(false);
+          queryClient.invalidateQueries({ queryKey: ['patients'] });
+          if (patient) {
+            setViewing(patient);
+            setViewingQr(null);
+            setViewModal(true);
+          }
+        }}
+      />
+
+      <EmergencyCompletionModal
+        isOpen={Boolean(completionTarget)}
+        patient={completionTarget}
+        onClose={() => setCompletionTarget(null)}
+        onCompleted={() => {
+          queryClient.invalidateQueries({ queryKey: ['patients'] });
+        }}
+      />
     </div>
   );
 };

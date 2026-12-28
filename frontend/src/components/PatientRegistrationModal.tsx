@@ -69,6 +69,8 @@ interface FormState {
   fatherName: string;
   grandfatherName: string;
   dateOfBirth: string;
+  estimatedAge: string;
+  isUnidentified: boolean;
   gender: string;
   bloodType: string;
   phone: string;
@@ -131,6 +133,8 @@ const buildInitialForm = (
       fatherName,
       grandfatherName,
       dateOfBirth: initialPatient.date_of_birth?.split('T')[0] || '',
+      estimatedAge: (initialPatient as any).estimated_age ? String((initialPatient as any).estimated_age) : '',
+      isUnidentified: Boolean((initialPatient as any).is_unidentified),
       gender: initialPatient.gender || '',
       bloodType: initialPatient.blood_type || '',
       phone: toFullEthPhone(initialPatient.phone),
@@ -153,6 +157,8 @@ const buildInitialForm = (
     fatherName: '',
     grandfatherName: '',
     dateOfBirth: '',
+    estimatedAge: '',
+    isUnidentified: false,
     gender: '',
     bloodType: '',
     phone: '',
@@ -230,35 +236,46 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
     }
   };
 
+  const isEmergencyPathway = !isEdit && form.intakePathway === 'emergency';
+
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
     const cleanFirst = form.firstName.trim();
     const cleanFather = form.fatherName.trim();
     const cleanGrandfather = form.grandfatherName.trim();
 
-    if (!cleanFirst) {
-      errors.firstName = "Patient's given name is required";
-    } else if (cleanFirst.length < 2) {
-      errors.firstName = 'Given name must be at least 2 characters';
-    } else if (!NAME_RE.test(cleanFirst)) {
-      errors.firstName = 'Given name can only contain letters, spaces, hyphens, and apostrophes';
-    }
+    if (!isEmergencyPathway) {
+      if (!cleanFirst) {
+        errors.firstName = "Patient's given name is required";
+      } else if (cleanFirst.length < 2) {
+        errors.firstName = 'Given name must be at least 2 characters';
+      } else if (!NAME_RE.test(cleanFirst)) {
+        errors.firstName = 'Given name can only contain letters, spaces, hyphens, and apostrophes';
+      }
 
-    if (!cleanFather) {
-      errors.fatherName = "Father's name is required";
-    } else if (cleanFather.length < 2) {
-      errors.fatherName = "Father's name must be at least 2 characters";
-    } else if (!NAME_RE.test(cleanFather)) {
-      errors.fatherName = "Father's name can only contain letters, spaces, hyphens, and apostrophes";
+      if (!cleanFather) {
+        errors.fatherName = "Father's name is required";
+      } else if (cleanFather.length < 2) {
+        errors.fatherName = "Father's name must be at least 2 characters";
+      } else if (!NAME_RE.test(cleanFather)) {
+        errors.fatherName = "Father's name can only contain letters, spaces, hyphens, and apostrophes";
+      }
+    } else {
+      if (cleanFirst && !NAME_RE.test(cleanFirst)) {
+        errors.firstName = 'Given name can only contain letters, spaces, hyphens, and apostrophes';
+      }
+      if (cleanFather && !NAME_RE.test(cleanFather)) {
+        errors.fatherName = "Father's name can only contain letters, spaces, hyphens, and apostrophes";
+      }
     }
 
     if (cleanGrandfather && !NAME_RE.test(cleanGrandfather)) {
       errors.grandfatherName = "Grandfather's name can only contain letters, spaces, hyphens, and apostrophes";
     }
 
-    if (!form.dateOfBirth) {
+    if (!isEmergencyPathway && !form.dateOfBirth) {
       errors.dateOfBirth = 'Date of birth is required';
-    } else {
+    } else if (form.dateOfBirth) {
       const dob = new Date(form.dateOfBirth);
       const today = new Date();
       const minAge = new Date(today.getFullYear() - 120, today.getMonth(), today.getDate());
@@ -269,7 +286,7 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
       }
     }
 
-    if (!form.gender) {
+    if (!isEmergencyPathway && !form.gender) {
       errors.gender = 'Gender is required';
     }
 
@@ -382,13 +399,15 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
       }
 
       const createPayload = {
-        firstName: cleanFirst,
-        lastName: cleanLast,
-        first_name: cleanFirst,
-        last_name: cleanLast,
-        dateOfBirth: form.dateOfBirth,
-        date_of_birth: form.dateOfBirth,
-        gender: form.gender,
+        firstName: isEmergencyPathway ? (cleanFirst || undefined) : cleanFirst,
+        lastName: isEmergencyPathway ? (cleanLast || undefined) : cleanLast,
+        first_name: isEmergencyPathway ? (cleanFirst || undefined) : cleanFirst,
+        last_name: isEmergencyPathway ? (cleanLast || undefined) : cleanLast,
+        dateOfBirth: form.dateOfBirth || undefined,
+        date_of_birth: form.dateOfBirth || undefined,
+        estimated_age: form.estimatedAge ? parseInt(form.estimatedAge, 10) : undefined,
+        is_unidentified: isEmergencyPathway ? form.isUnidentified : false,
+        gender: form.gender || (isEmergencyPathway ? 'unknown' : ''),
         bloodType: form.bloodType || undefined,
         blood_type: form.bloodType || undefined,
         phone: toFullEthPhone(form.phone) || undefined,
@@ -748,6 +767,23 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
 
           {/* Card 1: Personal Information */}
           <div className="bg-white dark:bg-slate-900/80 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+            {isEmergencyPathway && (
+              <div className="p-3 rounded-xl bg-red-50/90 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 flex flex-wrap items-center justify-between gap-2 text-xs text-red-800 dark:text-red-200">
+                <span className="font-semibold">
+                  Emergency Fast-Track: Last name, DOB, sex, and registration fees are optional/deferred until clinically stable.
+                </span>
+                <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.isUnidentified}
+                    onChange={(e) => updateField('isUnidentified', e.target.checked)}
+                    className="accent-red-600"
+                  />
+                  <span>Unidentified / Assign UNIDENTIFIED ID</span>
+                </label>
+              </div>
+            )}
+
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-primary flex items-center justify-center shrink-0">
                 <Users className="w-4 h-4" />
@@ -757,7 +793,7 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
                   Personal Information
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Basic patient identification details.
+                  {isEmergencyPathway ? 'Collect only essential known details now.' : 'Basic patient identification details.'}
                 </p>
               </div>
             </div>
@@ -765,14 +801,14 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               <div>
                 <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  Patient&apos;s Given Name <span className="text-red-500">*</span>
+                  Patient&apos;s Given Name {!isEmergencyPathway && <span className="text-red-500">*</span>}
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    required
-                    placeholder="Enter given name"
+                    required={!isEmergencyPathway}
+                    placeholder={form.isUnidentified ? 'Unidentified (auto-assigned)' : 'Enter given name'}
                     value={form.firstName}
                     onChange={(e) => updateField('firstName', capitalizeName(e.target.value))}
                     className={inputBase(formErrors.firstName)}
@@ -785,14 +821,14 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  Father&apos;s Name <span className="text-red-500">*</span>
+                  Father&apos;s Name {!isEmergencyPathway && <span className="text-red-500">*</span>}
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    required
-                    placeholder="Enter father's name"
+                    required={!isEmergencyPathway}
+                    placeholder={isEmergencyPathway ? 'Optional in emergency' : "Enter father's name"}
                     value={form.fatherName}
                     onChange={(e) => updateField('fatherName', capitalizeName(e.target.value))}
                     className={inputBase(formErrors.fatherName)}
@@ -826,11 +862,11 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               <div>
                 <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  Date of Birth <span className="text-red-500">*</span>
+                  Date of Birth {!isEmergencyPathway && <span className="text-red-500">*</span>}
                 </label>
                 <input
                   type="date"
-                  required
+                  required={!isEmergencyPathway}
                   value={form.dateOfBirth}
                   onChange={(e) => updateField('dateOfBirth', e.target.value)}
                   className={inputBase(formErrors.dateOfBirth, false)}
@@ -840,19 +876,37 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
                 )}
               </div>
 
+              {isEmergencyPathway && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    Estimated Age (Years)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={130}
+                    placeholder="If DOB unknown"
+                    value={form.estimatedAge}
+                    onChange={(e) => updateField('estimatedAge', e.target.value)}
+                    className={inputBase(undefined, false)}
+                  />
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  Gender <span className="text-red-500">*</span>
+                  Gender {!isEmergencyPathway && <span className="text-red-500">*</span>}
                 </label>
                 <select
                   value={form.gender}
                   onChange={(e) => updateField('gender', e.target.value)}
                   className={inputBase(formErrors.gender, false)}
                 >
-                  <option value="">Select gender</option>
+                  <option value="">{isEmergencyPathway ? 'Unknown / Pending' : 'Select gender'}</option>
                   <option value="male">Male</option>
                   <option value="female">Female</option>
                   <option value="other">Other</option>
+                  {isEmergencyPathway && <option value="unknown">Unknown</option>}
                 </select>
                 {formErrors.gender && (
                   <p className="text-[10px] text-red-500 mt-1">{formErrors.gender}</p>

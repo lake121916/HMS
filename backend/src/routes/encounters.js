@@ -228,11 +228,17 @@ router.post('/', authenticate, authorize('receptionist', 'admin', 'super_admin')
       });
     }
 
-    // Create encounter in REGISTERED state
+    const isEmergencyCheckIn = String(encounter_type || '').toLowerCase() === 'emergency' ||
+      String(req.body?.intake_pathway || '').toLowerCase() === 'emergency';
+    const initialStatus = isEmergencyCheckIn ? 'WAITING_FOR_TRIAGE' : 'REGISTERED';
+    const initialPathway = isEmergencyCheckIn ? 'emergency' : (req.body?.intake_pathway || 'self_pay');
+    const initialBillingStatus = isEmergencyCheckIn ? 'deferred' : 'pending';
+
+    // Create encounter (emergency visits immediately enter WAITING_FOR_TRIAGE with deferred billing)
     const enc = await client.query(
-      `INSERT INTO patient_encounters (patient_id, encounter_type, status, created_by)
-       VALUES ($1, $2, 'REGISTERED', $3) RETURNING *`,
-      [patient_id, encounter_type, req.user.id]
+      `INSERT INTO patient_encounters (patient_id, encounter_type, status, created_by, intake_pathway, billing_status)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [patient_id, isEmergencyCheckIn ? 'emergency' : encounter_type, initialStatus, req.user.id, initialPathway, initialBillingStatus]
     );
     const encounter = enc.rows[0];
 
@@ -247,11 +253,18 @@ router.post('/', authenticate, authorize('receptionist', 'admin', 'super_admin')
 
     await client.query(
       `INSERT INTO workflow_status_history (entity_type, entity_id, from_status, to_status, changed_by, notes)
-       VALUES ('encounter', $1, NULL, 'REGISTERED', $2, 'Encounter created by receptionist')`,
-      [encounter.id, req.user.id]
+       VALUES ('encounter', $1, NULL, $2, $3, $4)`,
+      [
+        encounter.id,
+        initialStatus,
+        req.user.id,
+        isEmergencyCheckIn
+          ? 'Emergency check-in bypassed Cashier directly to Emergency Triage (fees deferred)'
+          : 'Encounter created by receptionist'
+      ]
     );
 
-    // Automatic invoice creation
+    // Automatic invoice creation (deferred for emergency visits)
     let autoInvoice = null;
     try {
       autoInvoice = await billing.getOrCreateInvoice(client, {
@@ -259,8 +272,36 @@ router.post('/', authenticate, authorize('receptionist', 'admin', 'super_admin')
         patientId: encounter.patient_id,
         doctorId: null
       });
+      if (isEmergencyCheckIn && autoInvoice && autoInvoice.id) {
+        await client.query(
+          `UPDATE invoices
+           SET status = 'deferred',
+               intake_pathway = 'emergency',
+               notes = COALESCE(notes, '') || ' [Emergency Fee Deferred until Stabilization]',
+               updated_at = NOW()
+           WHERE id = $1`,
+          [autoInvoice.id]
+        );
+        autoInvoice.status = 'deferred';
+        autoInvoice.intake_pathway = 'emergency';
+      }
     } catch (invErr) {
       console.warn('Encounter automatic invoice creation deferred:', invErr.message);
+    }
+
+    if (isEmergencyCheckIn) {
+      try {
+        await client.query(
+          `INSERT INTO emergency_alerts (encounter_id, patient_id, priority, reason, status, created_by)
+           VALUES ($1, $2, 'emergency', $3, 'active', $4)`,
+          [
+            encounter.id,
+            encounter.patient_id,
+            req.body?.chief_complaint || `Emergency check-in (${encounter.encounter_number}) — immediate triage`,
+            req.user.id
+          ]
+        );
+      } catch (_) {}
     }
 
     await client.query('COMMIT');
@@ -269,7 +310,7 @@ router.post('/', authenticate, authorize('receptionist', 'admin', 'super_admin')
     await writeAuditLog({
       req,
       res,
-      action: 'ENCOUNTER_CHECK_IN',
+      action: isEmergencyCheckIn ? 'EMERGENCY_ENCOUNTER_CHECK_IN' : 'ENCOUNTER_CHECK_IN',
       entityType: 'encounter',
       entityId: encounter.id,
       newValues: {
@@ -277,13 +318,24 @@ router.post('/', authenticate, authorize('receptionist', 'admin', 'super_admin')
         patient_name: `${pat.rows[0].first_name || ''} ${pat.rows[0].last_name || ''}`.trim(),
         encounter_number: encounter.encounter_number,
         encounter_type: encounter.encounter_type,
-        status: encounter.status || 'REGISTERED'
+        status: encounter.status || initialStatus,
+        billing_status: initialBillingStatus
       }
     });
 
     const patientName = `${pat.rows[0].first_name || ''} ${pat.rows[0].last_name || ''}`.trim() || `Patient #${encounter.patient_id}`;
     const encLabel = encounter.encounter_number || `#${encounter.id}`;
-    if (autoInvoice) {
+    if (isEmergencyCheckIn) {
+      notifyRoles({
+        roles: ['nurse', 'doctor', 'hospital_manager'],
+        patientId: encounter.patient_id,
+        type: 'alert',
+        title: 'Emergency Patient Sent to Triage',
+        message: `${patientName} (${encLabel}) checked in as EMERGENCY (fees deferred) and is waiting in Emergency Triage.`,
+        metadata: { encounter_id: encounter.id, encounter_number: encounter.encounter_number, priority: 'emergency', stage: 'triage' },
+        excludeUserId: req.user.id
+      }).catch(() => {});
+    } else if (autoInvoice) {
       notifyRoles({
         roles: ['cashier'],
         patientId: encounter.patient_id,
@@ -496,10 +548,13 @@ router.get('/triage-queue', authenticate,
     }
 
     const result = await pool.query(`
-      SELECT pe.*, p.first_name, p.last_name, p.date_of_birth, p.gender, p.phone, p.blood_type, p.allergies,
+      SELECT pe.*, p.first_name, p.last_name, p.date_of_birth, p.estimated_age, p.gender, p.phone, p.blood_type, p.allergies,
+             p.is_unidentified, p.temporary_mrn, p.registration_incomplete,
+             COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,
              ta.temperature, ta.blood_pressure_systolic, ta.blood_pressure_diastolic,
              ta.heart_rate, ta.respiratory_rate, ta.oxygen_saturation, ta.weight, ta.height,
-             ta.priority, ta.chief_complaint, ta.preliminary_observations, ta.assessed_at,
+             COALESCE(ta.priority, CASE WHEN LOWER(COALESCE(pe.encounter_type, '')) = 'emergency' OR LOWER(COALESCE(pe.intake_pathway, '')) = 'emergency' THEN 'emergency' ELSE 'normal' END) AS priority,
+             ta.chief_complaint, ta.preliminary_observations, ta.assessed_at,
              ta.pain_score, ta.bmi, ta.abnormal_flags,
              d.name AS department_name,
              doc.first_name || ' ' || doc.last_name AS doctor_name
@@ -513,7 +568,7 @@ router.get('/triage-queue', authenticate,
       LEFT JOIN doctors doc ON doc.id = ea.doctor_id
       WHERE ${statusFilter}
       ORDER BY
-        CASE COALESCE(LOWER(ta.priority),'normal')
+        CASE COALESCE(LOWER(ta.priority), CASE WHEN LOWER(COALESCE(pe.encounter_type, '')) = 'emergency' OR LOWER(COALESCE(pe.intake_pathway, '')) = 'emergency' THEN 'emergency' ELSE 'normal' END)
           WHEN 'emergency' THEN 1 WHEN 'critical' THEN 1 WHEN 'urgent' THEN 2 ELSE 3
         END,
         DATE(pe.created_at) DESC,
@@ -1874,9 +1929,10 @@ router.get('/', authenticate, async (req, res) => {
 
     const result = await pool.query(`
       SELECT ${isReceptionist
-        ? `pe.id, pe.encounter_number, pe.patient_id, pe.encounter_type, pe.status, pe.created_at, pe.updated_at,
-           p.first_name, p.last_name, p.phone, p.date_of_birth, p.gender,
-           CONCAT('PAT-', LPAD(p.id::text, 4, '0')) AS mrn,
+        ? `pe.id, pe.encounter_number, pe.patient_id, pe.encounter_type, pe.intake_pathway, pe.billing_status, pe.status, pe.created_at, pe.updated_at,
+           p.first_name, p.last_name, p.phone, p.date_of_birth, p.estimated_age, p.gender,
+           p.is_unidentified, p.temporary_mrn, p.registration_incomplete,
+           COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,
            q.queue_token,
            COALESCE(d.name, 'General OPD') AS department_name${
              canViewDoctor
@@ -1884,8 +1940,9 @@ router.get('/', authenticate, async (req, res) => {
                : ''
            }`
         : `pe.*,
-           p.first_name, p.last_name, p.phone, p.date_of_birth, p.gender,
-           CONCAT('PAT-', LPAD(p.id::text, 4, '0')) AS mrn,
+           p.first_name, p.last_name, p.phone, p.date_of_birth, p.estimated_age, p.gender,
+           p.is_unidentified, p.temporary_mrn, p.registration_incomplete,
+           COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,
            q.queue_token,
            ta.priority, ta.chief_complaint,
            d.name AS department_name,
