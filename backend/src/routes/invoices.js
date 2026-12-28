@@ -94,9 +94,9 @@ router.post('/clinical', authenticate, authorize('doctor', 'nurse', 'lab_technic
       return res.status(400).json({ success: false, message: 'Invalid clinical invoice data' });
     }
 
-    // Check if clinical invoice already exists for this encounter
+    // Check if invoice already exists for this encounter
     const existingInvoice = await client.query(
-      `SELECT id, total_amount, paid_amount FROM invoices WHERE encounter_id = $1 AND invoice_type = 'clinical'`,
+      `SELECT id, patient_id, total_amount FROM invoices WHERE encounter_id = $1 ORDER BY id DESC LIMIT 1`,
       [encounter_id]
     );
 
@@ -104,33 +104,53 @@ router.post('/clinical', authenticate, authorize('doctor', 'nurse', 'lab_technic
     if (existingInvoice.rows.length > 0) {
       // Update existing invoice
       invoiceId = existingInvoice.rows[0].id;
-      const currentTotal = parseFloat(existingInvoice.rows[0].total_amount);
-      const additionalTotal = items.reduce((sum, item) => sum + parseFloat(item.total), 0);
+      const patientId = existingInvoice.rows[0].patient_id;
+      const currentTotal = parseFloat(existingInvoice.rows[0].total_amount || 0);
+      const additionalTotal = items.reduce(
+        (sum, item) => sum + parseFloat(item.total || (parseFloat(item.unit_price || 0) * (parseInt(item.quantity, 10) || 1)) || 0),
+        0
+      );
       const newTotal = currentTotal + additionalTotal;
 
       await client.query(
-        `UPDATE invoices SET total_amount = $1, updated_at = NOW() WHERE id = $2`,
+        `UPDATE invoices SET subtotal = $1, total_amount = $1, updated_at = NOW() WHERE id = $2`,
         [newTotal, invoiceId]
       );
 
-      // Add new items
-      for (const item of items) {
+      // Add new items using live invoice_items columns (subtotal is GENERATED)
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const desc = item.service || item.description || 'Clinical Service';
+        const qty = parseInt(item.quantity, 10) || 1;
+        const price = parseFloat(item.unit_price) || 0;
+        const srcId = item.source_id || (invoiceId * 10000 + i + 1);
         await client.query(
-          `INSERT INTO invoice_items (invoice_id, service, quantity, unit_price, total)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [invoiceId, item.service, item.quantity, item.unit_price, item.total]
+          `INSERT INTO invoice_items
+             (invoice_id, patient_id, encounter_id, description, quantity, unit_price, source_type, source_id)
+           VALUES ($1, $2, $3, $4, $5, $6, 'other', $7)`,
+          [invoiceId, patientId, encounter_id, desc, qty, price, srcId]
         );
       }
     } else {
-      // Create new clinical invoice
-      const total_amount = items.reduce((sum, item) => sum + parseFloat(item.total || item.unit_price || 0), 0);
+      // Create new clinical invoice from patient_encounters
+      const total_amount = items.reduce(
+        (sum, item) => sum + parseFloat(item.total || (parseFloat(item.unit_price || 0) * (parseInt(item.quantity, 10) || 1)) || 0),
+        0
+      );
       
       const result = await client.query(
         `INSERT INTO invoices (patient_id, encounter_id, subtotal, tax, discount, total_amount, notes, status)
-         SELECT $1, $2, $3, 0, 0, $4, 'Clinical services', 'pending' RETURNING *
-         FROM encounters WHERE id = $2`,
-        [total_amount, encounter_id, total_amount, encounter_id]
+         SELECT patient_id, id, $1, 0, 0, $1, 'Clinical services', 'pending'
+         FROM patient_encounters
+         WHERE id = $2
+         RETURNING *`,
+        [total_amount, encounter_id]
       );
+
+      if (!result.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, message: 'Encounter not found' });
+      }
 
       invoiceId = result.rows[0].id;
 

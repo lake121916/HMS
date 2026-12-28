@@ -465,13 +465,13 @@ router.post('/sales', authenticate, authorize('pharmacist', 'cashier', 'admin', 
           WHERE id = $2
         `, [newAvailable, batch.id]);
 
-        // Record in inventory_ledger
+        // Record in inventory_ledger using actual schema columns
         await client.query(`
           INSERT INTO inventory_ledger
-            (medication_id, batch_id, movement_type, quantity, reference_id, authorized_by, notes)
+            (medication_id, batch_id, movement_type, quantity_change, quantity_after, reason, reference_id, authorized_by)
           VALUES
-            ($1, $2, 'dispensed', $3, $4, $5, 'Direct OTC Walk-in Sale')
-        `, [med.id, batch.id, -qty, receiptNumber, req.user.id]);
+            ($1, $2, 'dispensed', $3, $4, 'Direct OTC Walk-in Sale', $5, $6)
+        `, [med.id, batch.id, -qty, newAvailable, receiptNumber, req.user.id]);
       }
 
       processedItems.push({

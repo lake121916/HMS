@@ -903,7 +903,6 @@ const linkTemporaryPatientToPermanent = async (client, {
     'lab_tests',
     'radiology_orders',
     'radiology_images',
-    'procedure_orders',
     'admissions',
     'invoices',
     'invoice_items',

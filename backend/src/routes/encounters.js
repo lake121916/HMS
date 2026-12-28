@@ -1832,7 +1832,7 @@ router.get('/:id', authenticate, async (req, res) => {
           )
         : Promise.resolve({ rows: [] }),
       allowClinicalOrders
-        ? pool.query('SELECT * FROM procedure_orders WHERE encounter_id = $1 ORDER BY created_at DESC', [req.params.id])
+        ? Promise.resolve({ rows: [] })
         : Promise.resolve({ rows: [] }),
       billing.getEncounterBilling(req.params.id),
       pool.query(

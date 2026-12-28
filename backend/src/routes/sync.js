@@ -141,13 +141,12 @@ router.post('/pending-operations', authenticate, async (req, res) => {
           // If Code Red / Emergency, flag alert delayed by offline state
           if (String(priority).toLowerCase() === 'red') {
             await client.query(
-              `INSERT INTO emergency_queue (
-                encounter_id, patient_id, priority, reason, status, created_at
+              `INSERT INTO emergency_alerts (
+                encounter_id, patient_id, priority, reason, status, created_by, created_at
               )
-              SELECT $1, patient_id, 'red', 'Synced from offline triage draft (Immediate clinical review required)', 'active', NOW()
-              FROM patient_encounters WHERE id = $1
-              ON CONFLICT DO NOTHING`,
-              [encounter_id]
+              SELECT $1, patient_id, 'emergency', 'Synced from offline triage draft (Immediate clinical review required)', 'active', $2, NOW()
+              FROM patient_encounters WHERE id = $1`,
+              [encounter_id, req.user.id]
             );
           }
 
