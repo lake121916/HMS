@@ -9,6 +9,7 @@ import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import { getHospitalSocket } from '../services/socket';
 import {
   Activity, Heart, Thermometer, Wind,
   Weight, Ruler, RefreshCw,
@@ -27,6 +28,11 @@ interface TriageEncounter {
   id: number;
   encounter_number: string;
   patient_id: number;
+  mrn?: string;
+  temporary_mrn?: string | null;
+  is_unidentified?: boolean;
+  registration_incomplete?: boolean;
+  encounter_type?: string;
   first_name: string;
   last_name: string;
   date_of_birth?: string;
@@ -197,6 +203,25 @@ const TriageDashboard: React.FC = () => {
     fetchAllData();
   }, [stageTab]);
 
+  useEffect(() => {
+    const pollId = window.setInterval(() => {
+      fetchAllData(true);
+    }, 15000);
+
+    const socket = getHospitalSocket(user);
+    const onQueueUpdate = () => {
+      fetchAllData(true);
+    };
+    socket?.on('emergency:alert', onQueueUpdate);
+    socket?.on('encounter:status_changed', onQueueUpdate);
+
+    return () => {
+      window.clearInterval(pollId);
+      socket?.off('emergency:alert', onQueueUpdate);
+      socket?.off('encounter:status_changed', onQueueUpdate);
+    };
+  }, [user?.id, user?.role]);
+
   const showToast = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });
     setTimeout(() => setToast(null), 4000);
@@ -204,8 +229,8 @@ const TriageDashboard: React.FC = () => {
 
   const normalizeEncounterStatus = (status?: string) => String(status || '').trim().toLowerCase();
 
-  const fetchAllData = async () => {
-    setLoading(true);
+  const fetchAllData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       let queueFailed = false;
       const [qRes, deptsRes, docsRes] = await Promise.all([
@@ -239,7 +264,7 @@ const TriageDashboard: React.FC = () => {
       setEncounters(fallbackEncounters);
       showToast('error', 'Using local triage queue because the live service is unavailable');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -259,12 +284,18 @@ const TriageDashboard: React.FC = () => {
     'in_consultation',
   ].includes(normalizeEncounterStatus(e.status)));
 
+  const isEmergencyEncounter = (enc: TriageEncounter) =>
+    String(enc.priority || '').toLowerCase() === 'emergency' ||
+    String(enc.encounter_type || '').toLowerCase() === 'emergency';
+
   const filteredCurrentList = (
     stageTab === 'waiting' ? waitingList :
     stageTab === 'in_triage' ? inTriageList : completedList
   ).filter(e =>
     `${e.first_name} ${e.last_name}`.toLowerCase().includes(search.toLowerCase()) ||
     e.encounter_number?.toLowerCase().includes(search.toLowerCase()) ||
+    e.temporary_mrn?.toLowerCase().includes(search.toLowerCase()) ||
+    e.mrn?.toLowerCase().includes(search.toLowerCase()) ||
     (e.chief_complaint && e.chief_complaint.toLowerCase().includes(search.toLowerCase()))
   );
   const triagePag = useClientPagination(filteredCurrentList, 10);
@@ -407,7 +438,7 @@ const TriageDashboard: React.FC = () => {
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={fetchAllData}
+            onClick={() => fetchAllData(false)}
             disabled={loading}
             className="h-9 w-9 bg-card hover:bg-secondary border border-border text-muted-foreground hover:text-foreground rounded-xl disabled:opacity-50 flex items-center justify-center transition cursor-pointer"
             title="Refresh patient list"
@@ -586,8 +617,20 @@ const TriageDashboard: React.FC = () => {
                             {enc.first_name?.[0] || 'P'}{enc.last_name?.[0] || ''}
                           </div>
                           <div className="min-w-0">
-                            <div className="font-bold text-sm text-gray-900 dark:text-white truncate">
-                              {enc.first_name} {enc.last_name}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-sm text-gray-900 dark:text-white truncate">
+                                {enc.first_name} {enc.last_name}
+                              </span>
+                              {isEmergencyEncounter(enc) && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold uppercase tracking-wide">
+                                  Emergency
+                                </span>
+                              )}
+                              {enc.temporary_mrn && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold font-mono">
+                                  {enc.temporary_mrn}
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-gray-500 dark:text-gray-400">
                               {age != null ? `${age}y` : 'Age N/A'} · {enc.gender || 'N/A'} · <span className="font-mono text-blue-600 dark:text-blue-400 font-semibold">{enc.encounter_number}</span>
@@ -653,10 +696,22 @@ const TriageDashboard: React.FC = () => {
                     return (
                       <tr
                         key={enc.id}
-                        className="hover:bg-primary/[0.03] transition-colors"
+                        className={isEmergencyEncounter(enc) ? 'bg-rose-50/70 dark:bg-rose-950/20 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors' : 'hover:bg-primary/[0.03] transition-colors'}
                       >
                         <td className="px-4 py-3.5">
-                          <div className="font-bold text-sm text-foreground">{enc.first_name} {enc.last_name}</div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-foreground">{enc.first_name} {enc.last_name}</span>
+                            {isEmergencyEncounter(enc) && (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold uppercase tracking-wide">
+                                Emergency
+                              </span>
+                            )}
+                            {enc.temporary_mrn && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold font-mono">
+                                {enc.temporary_mrn}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-xs text-muted-foreground">{age != null ? `${age}y` : 'Age unknown'} · {enc.gender || 'Gender unknown'} · <span className="font-mono">{enc.encounter_number}</span></div>
                         </td>
                         <td className="px-4 py-3.5">

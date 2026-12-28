@@ -275,7 +275,7 @@ const getAllPatients = handleAsync(async (req, res) => {
   const query = `
     SELECT
       p.*,
-      CONCAT('PAT-', LPAD(p.id::text, 4, '0')) AS mrn,
+      COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,
       COALESCE(p.status, 'active') AS status,
       COALESCE((SELECT COUNT(*)::int FROM patient_encounters pe WHERE pe.patient_id = p.id), 0) AS encounter_count,
       (SELECT MAX(pe.created_at) FROM patient_encounters pe WHERE pe.patient_id = p.id) AS last_encounter_at,
@@ -548,6 +548,7 @@ const registerPatient = handleAsync(async (req, res) => {
     // ── AUTOMATIC INVOICE & ENCOUNTER GENERATION (3 INTAKE PATHWAYS) ────────
     let autoInvoice = null;
     let initialEncounter = null;
+    let emergencyAlertRecord = null;
     try {
       const pathway = String(intake_pathway || 'self_pay').toLowerCase().trim();
       let invStatus = 'pending';
@@ -627,11 +628,12 @@ const registerPatient = handleAsync(async (req, res) => {
             const alertReason = chief_complaint
               ? String(chief_complaint).trim()
               : `Emergency ${patientRow.temporary_mrn || patientQrService.formatMrn(patientRow.id)} arrival — immediate triage required`;
-            await client.query(
+            const alRes = await client.query(
               `INSERT INTO emergency_alerts (encounter_id, patient_id, priority, reason, status, created_by)
-               VALUES ($1, $2, 'emergency', $3, 'active', $4)`,
+               VALUES ($1, $2, 'emergency', $3, 'active', $4) RETURNING *`,
               [initialEncounter.id, patientRow.id, alertReason, req.user.id]
             );
+            emergencyAlertRecord = alRes.rows?.[0] || null;
           } catch (_) {
             // Non-blocking if alert table is mocked in tests
           }
@@ -644,6 +646,22 @@ const registerPatient = handleAsync(async (req, res) => {
     await client.query('COMMIT');
 
     if (normalizedPathway === 'emergency' && initialEncounter) {
+      if (emergencyAlertRecord) {
+        try {
+          socketService.broadcast('emergency:alert', {
+            type: 'emergency_alert',
+            alert: {
+              ...emergencyAlertRecord,
+              encounter_number: initialEncounter.encounter_number,
+              first_name: patientRow.first_name,
+              last_name: patientRow.last_name,
+              gender: patientRow.gender,
+              phone: patientRow.phone
+            },
+            timestamp: new Date().toISOString()
+          });
+        } catch (_) {}
+      }
       const displayName = patientRow.temporary_mrn
         ? `${patientRow.temporary_mrn} (${patientRow.first_name} ${patientRow.last_name})`
         : `${patientRow.first_name} ${patientRow.last_name}`.trim();
@@ -1493,6 +1511,8 @@ const emergencyRegisterPatient = handleAsync(async (req, res) => {
     ? String(data.gender).toLowerCase()
     : 'unknown';
   const chiefComplaint = String(data.chief_complaint || data.condition_description || '').trim();
+  const arrivalMethod = data.arrival_method ? String(data.arrival_method).trim().slice(0, 50) : null;
+  const arrivalNotes = data.arrival_notes ? String(data.arrival_notes).trim().slice(0, 1000) : null;
   const allowDup = data.allow_duplicate === true || data.allow_duplicate === 'true';
 
   if (mode === 'existing' && (!Number.isSafeInteger(existingPatientId) || existingPatientId < 1)) {
@@ -1679,10 +1699,10 @@ const emergencyRegisterPatient = handleAsync(async (req, res) => {
 
     if (!encounter) {
       const encRes = await client.query(
-        `INSERT INTO patient_encounters (patient_id, encounter_type, status, created_by, intake_pathway, billing_status)
-         VALUES ($1, 'emergency', 'waiting_for_triage', $2, 'emergency', 'deferred')
+        `INSERT INTO patient_encounters (patient_id, encounter_type, status, created_by, intake_pathway, billing_status, arrival_method, arrival_notes)
+         VALUES ($1, 'emergency', 'waiting_for_triage', $2, 'emergency', 'deferred', $3, $4)
          RETURNING *`,
-        [patientRow.id, req.user.id]
+        [patientRow.id, req.user.id, arrivalMethod, arrivalNotes]
       );
       encounter = encRes.rows[0];
       const encNumber = `ENC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(encounter.id).padStart(4, '0')}`;

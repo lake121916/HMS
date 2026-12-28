@@ -10,6 +10,8 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { DoctorEmergencyQueue } from '../components/DoctorEmergencyQueue';
+import EmergencyReferralPanel from '../components/emergency/EmergencyReferralPanel';
+import FollowUpPanel from '../components/followUp/FollowUpPanel';
 import { AuthenticatedRadiologyImage, openAuthenticatedPdf } from '../components/radiology/AuthenticatedRadiologyImage';
 import { StatusToast } from '../components/common/PremiumUI';
 import api from '../services/api';
@@ -20,7 +22,7 @@ import {
   RefreshCw, AlertTriangle, ChevronRight, ChevronLeft, ChevronDown,
   User, Users, Lock, PlusCircle, Volume2,
   AlertOctagon, History, FileText, Sparkles, Printer, X,
-  Search, Heart, Thermometer, Activity, ArrowRight, BadgeCheck,
+  Search, Heart, Thermometer, Activity, ArrowRight, ArrowRightLeft, BadgeCheck,
   MessageSquare, ClipboardList, Plus, ZoomIn, ZoomOut, Contrast, Image as ImageIcon, Bed, CheckCircle
 } from 'lucide-react';
 import { useClientPagination } from '../components/common/TablePagination';
@@ -87,7 +89,7 @@ interface ConsultationAddendum {
   doctor_name?: string;
 }
 
-type Tab = 'consult' | 'prescriptions' | 'labs' | 'radiology' | 'admission';
+type Tab = 'consult' | 'prescriptions' | 'labs' | 'radiology' | 'admission' | 'referral';
 
 const priorityColors: Record<string, string> = {
   emergency: 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300',
@@ -864,6 +866,7 @@ const DoctorConsultationPage: React.FC = () => {
     { key: 'labs', label: 'Lab Tests', icon: FlaskConical, count: activeEncounter?.labTests?.length },
     { key: 'radiology', label: 'Radiology', icon: Scan, count: activeEncounter?.radiologyOrders?.length },
     { key: 'admission', label: 'Admission', icon: Bed, count: patientAdmissions.length },
+    { key: 'referral', label: 'Refer Patient', icon: ArrowRightLeft },
   ];
 
   return (
@@ -873,6 +876,7 @@ const DoctorConsultationPage: React.FC = () => {
         <DoctorEmergencyQueue
           hideWhenNormal
           onSelectEncounter={(encId) => openEncounterById(encId)}
+          onClaimed={() => fetchQueue(false)}
           activeEncounterId={activeEncounter?.id}
         />
       </div>
@@ -1381,7 +1385,7 @@ const DoctorConsultationPage: React.FC = () => {
           </div>
 
           {/* ── Tab Content ─────────────────────────────────────────── */}
-          <div className={`flex-1 overflow-y-auto px-5 py-4 space-y-4 ${activeTab === 'consult' ? 'bg-white dark:bg-navy-900' : 'bg-slate-50/50 dark:bg-navy-950/60'}`}>
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 bg-muted/30 dark:bg-navy-950/60">
             {/* 1. CONSULTATION TAB */}
             {activeTab === 'consult' && (
               <div className="space-y-4">
@@ -1679,6 +1683,26 @@ const DoctorConsultationPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* ── Structured Follow-Up Scheduling ── */}
+                {activeEncounter && (
+                  <FollowUpPanel
+                    patientId={activeEncounter.patient_id}
+                    encounterId={activeEncounter.id}
+                    defaultReason={consultForm.diagnosis ? `Follow-up for ${consultForm.diagnosis}` : ''}
+                    defaultInstructions={consultForm.follow_up_instructions || ''}
+                    disabled={isFinalized}
+                    onFollowUpChange={(summary) => {
+                      setShowFollowUpField(true);
+                      setConsultForm(f => ({
+                        ...f,
+                        follow_up_instructions: f.follow_up_instructions
+                          ? (f.follow_up_instructions.includes(summary) ? f.follow_up_instructions : `${f.follow_up_instructions} | ${summary}`)
+                          : summary
+                      }));
+                    }}
+                  />
+                )}
+
                 {/* ── Clinical Addenda Timeline (Immutable Amendments) ── */}
                 {consultationAddenda.length > 0 && (
                   <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 p-5 space-y-4 shadow-sm">
@@ -1719,7 +1743,7 @@ const DoctorConsultationPage: React.FC = () => {
               <div className="max-w-3xl space-y-5">
                 <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 p-5 shadow-sm">
                   <h3 className="font-bold text-slate-900 dark:text-white text-sm mb-4 flex items-center gap-2">
-                    <Pill className="h-4 w-4 text-violet-500" /> Add Prescription (Allergy Pre-Checked)
+                    <Pill className="h-4 w-4 text-primary" /> Add Prescription (Allergy Pre-Checked)
                   </h3>
 
                   <form onSubmit={addPrescription} className="space-y-3">
@@ -1733,7 +1757,7 @@ const DoctorConsultationPage: React.FC = () => {
                           value={rxForm.medication_name}
                           onChange={e => setRxForm(f => ({ ...f, medication_name: e.target.value }))}
                           placeholder="e.g. Amoxicillin 500mg, Ceftriaxone 1g, Paracetamol"
-                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                         />
                       </div>
 
@@ -1751,7 +1775,7 @@ const DoctorConsultationPage: React.FC = () => {
                             value={(rxForm as any)[f.key]}
                             onChange={e => setRxForm(prev => ({ ...prev, [f.key]: e.target.value }))}
                             placeholder={f.ph}
-                            className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                            className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                           />
                         </div>
                       ))}
@@ -1762,7 +1786,7 @@ const DoctorConsultationPage: React.FC = () => {
                           value={rxForm.instructions}
                           onChange={e => setRxForm(f => ({ ...f, instructions: e.target.value }))}
                           placeholder="e.g. Take with food, drink plenty of water"
-                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                         />
                       </div>
                     </div>
@@ -1802,7 +1826,7 @@ const DoctorConsultationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => window.open(`/api/documents/prescription/${rx.id}/pdf`, '_blank')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 hover:bg-violet-100 rounded-lg border border-violet-200 dark:border-violet-800 transition"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-primary bg-primary/10 hover:bg-primary/15 rounded-lg border border-primary/25 transition cursor-pointer"
                             title="Generate Official Signed Prescription PDF"
                           >
                             <Printer className="h-3.5 w-3.5" />
@@ -1821,7 +1845,7 @@ const DoctorConsultationPage: React.FC = () => {
               <div className="max-w-3xl space-y-5">
                 <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 p-5 shadow-sm">
                   <h3 className="font-bold text-slate-900 dark:text-white text-sm mb-4 flex items-center gap-2">
-                    <FlaskConical className="h-4 w-4 text-cyan-500" /> Order Laboratory Test
+                    <FlaskConical className="h-4 w-4 text-primary" /> Order Laboratory Test
                   </h3>
                   <form onSubmit={orderLabTest} className="space-y-3">
                     <div>
@@ -1831,14 +1855,14 @@ const DoctorConsultationPage: React.FC = () => {
                         value={labForm.test_name}
                         onChange={e => setLabForm(f => ({ ...f, test_name: e.target.value }))}
                         placeholder="e.g. Complete Blood Count (CBC), Widal Test, Urinalysis"
-                        className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                        className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                       />
                     </div>
 
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                          <Sparkles className="h-3 w-3 text-cyan-500" /> Quick Lab Panels (1-Click Order):
+                          <Sparkles className="h-3 w-3 text-primary" /> Quick Lab Panels (1-Click Order):
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -1898,7 +1922,7 @@ const DoctorConsultationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => window.open(`/api/documents/lab-result/${lab.id}/pdf`, '_blank')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/40 hover:bg-cyan-100 rounded-lg border border-cyan-200 dark:border-cyan-800 transition"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-primary bg-primary/10 hover:bg-primary/15 rounded-lg border border-primary/25 transition cursor-pointer"
                             title="Print Official Certified Lab Result PDF"
                           >
                             <Printer className="h-3.5 w-3.5" />
@@ -1917,7 +1941,7 @@ const DoctorConsultationPage: React.FC = () => {
               <div className="max-w-3xl space-y-5">
                 <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 p-5 shadow-sm">
                   <h3 className="font-bold text-slate-900 dark:text-white text-sm mb-4 flex items-center gap-2">
-                    <Scan className="h-4 w-4 text-indigo-500" /> Order Radiology Examination
+                    <Scan className="h-4 w-4 text-primary" /> Order Radiology Examination
                   </h3>
                   <form onSubmit={orderRadiology} className="space-y-3">
                     <div>
@@ -1954,7 +1978,7 @@ const DoctorConsultationPage: React.FC = () => {
                           value={radForm.study_type}
                           onChange={e => setRadForm(f => ({ ...f, study_type: e.target.value }))}
                           placeholder="e.g. Chest X-Ray, Abdominal Ultrasound"
-                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                         />
                       </div>
                       <div>
@@ -1963,7 +1987,7 @@ const DoctorConsultationPage: React.FC = () => {
                           value={radForm.body_part}
                           onChange={e => setRadForm(f => ({ ...f, body_part: e.target.value }))}
                           placeholder="e.g. Chest, Right Arm"
-                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                         />
                       </div>
                     </div>
@@ -1974,7 +1998,7 @@ const DoctorConsultationPage: React.FC = () => {
                           value={radForm.clinical_indication}
                           onChange={e => setRadForm(f => ({ ...f, clinical_indication: e.target.value }))}
                           placeholder="Suspected pneumonia, trauma, rule out fracture..."
-                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                         />
                       </div>
                       <div>
@@ -1982,7 +2006,7 @@ const DoctorConsultationPage: React.FC = () => {
                         <select
                           value={radForm.priority}
                           onChange={e => setRadForm(f => ({ ...f, priority: e.target.value }))}
-                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-950 text-xs focus:outline-none focus:ring-2 focus:ring-primary/35"
                         >
                           <option value="routine">Routine</option>
                           <option value="urgent">Urgent</option>
@@ -2250,6 +2274,20 @@ const DoctorConsultationPage: React.FC = () => {
               </div>
               );
             })()}
+
+            {activeTab === 'referral' && activeEncounter && (
+              <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-800 p-4 shadow-xs">
+                <EmergencyReferralPanel
+                  encounterId={activeEncounter.id}
+                  patientId={activeEncounter.patient_id}
+                  defaultDiagnosis={consultForm.diagnosis}
+                  defaultIcdCode={consultForm.icd_code}
+                  defaultTreatment={consultForm.treatment_plan}
+                  defaultNotes={consultForm.consultation_notes}
+                  onUpdated={() => openEncounterById(activeEncounter.id)}
+                />
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -2265,8 +2303,8 @@ const DoctorConsultationPage: React.FC = () => {
 
       {/* ── MODAL: ALLERGY CONFLICT WARNING & OVERRIDE ──────────────── */}
       {allergyConflictModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-navy-950 border-2 border-red-500 rounded-3xl shadow-2xl max-w-xl w-full p-6 animate-shake">
+        <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-navy-950 border-2 border-red-500 rounded-2xl shadow-2xl max-w-xl w-full p-6 animate-shake">
             <div className="flex items-start gap-4">
               <div className="p-3 bg-red-100 text-red-600 rounded-2xl flex-shrink-0">
                 <AlertOctagon className="h-8 w-8" />
@@ -2422,8 +2460,8 @@ const DoctorConsultationPage: React.FC = () => {
 
       {/* ── MODAL: ISSUE MEDICAL CERTIFICATE ────────────────────────── */}
       {showMedicalCertModal && activeEncounter && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 rounded-3xl shadow-2xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 rounded-2xl shadow-2xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-navy-800">
               <div className="flex items-center gap-2">
                 <FileText className="h-5 w-5 text-blue-600" />
@@ -2561,8 +2599,8 @@ const DoctorConsultationPage: React.FC = () => {
 
       {/* ── MODAL: ADD CLINICAL ADDENDUM ────────────────────────────── */}
       {showAddendumModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 rounded-3xl shadow-2xl max-w-lg w-full p-6">
+        <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 rounded-2xl shadow-2xl max-w-lg w-full p-6">
             <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
               <PlusCircle className="h-4 w-4 text-indigo-600" /> Append Clinical Addendum
             </h2>
@@ -2581,7 +2619,7 @@ const DoctorConsultationPage: React.FC = () => {
                   value={addendumForm.addendum_text}
                   onChange={e => setAddendumForm({ ...addendumForm, addendum_text: e.target.value })}
                   placeholder="Document supplemental clinical notes, lab review findings, or treatment adjustment..."
-                  className="w-full px-3 py-2 border rounded-xl text-xs bg-slate-50 dark:bg-navy-900 border-slate-300 dark:border-navy-800 focus:ring-2 focus:ring-indigo-400"
+                  className="w-full px-3 py-2 border rounded-xl text-xs bg-slate-50 dark:bg-navy-900 border-slate-300 dark:border-navy-800 focus:ring-2 focus:ring-primary/35"
                 />
               </div>
 
@@ -2594,7 +2632,7 @@ const DoctorConsultationPage: React.FC = () => {
                   value={addendumForm.reason}
                   onChange={e => setAddendumForm({ ...addendumForm, reason: e.target.value })}
                   placeholder="e.g. Subsequent pathology report received, diagnostic clarification"
-                  className="w-full px-3 py-2 border rounded-xl text-xs bg-slate-50 dark:bg-navy-900 border-slate-300 dark:border-navy-800 focus:ring-2 focus:ring-indigo-400"
+                  className="w-full px-3 py-2 border rounded-xl text-xs bg-slate-50 dark:bg-navy-900 border-slate-300 dark:border-navy-800 focus:ring-2 focus:ring-primary/35"
                 />
               </div>
 
@@ -2621,8 +2659,8 @@ const DoctorConsultationPage: React.FC = () => {
 
       {/* ── MODAL: DOCUMENT NEW ALLERGY ─────────────────────────────── */}
       {showAddAllergyModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 rounded-3xl shadow-2xl max-w-md w-full p-6">
+        <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 rounded-2xl shadow-2xl max-w-md w-full p-6">
             <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
               <AlertOctagon className="h-4 w-4 text-red-500" /> Document Patient Allergy
             </h2>
@@ -2712,7 +2750,7 @@ const DoctorConsultationPage: React.FC = () => {
       {/* ── IN-PAGE RADIOLOGY STUDY & IMAGE VIEWER MODAL ── */}
       {viewingRadOrder && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[120] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setViewingRadOrder(null)}
         >
           <div

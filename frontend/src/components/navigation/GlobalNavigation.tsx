@@ -32,7 +32,7 @@ import {
   Palette, Sun, Moon,
   UserCheck, Building2, Receipt, Package, Scan,
   ChevronLeft, ChevronRight, ChevronDown, Lock, ArrowLeftRight,
-  Baby, GraduationCap, BookOpen, Landmark, History, ClipboardList, Upload
+  Baby, GraduationCap, BookOpen, Landmark, History, ClipboardList, Upload, Siren, CalendarCheck2
 } from 'lucide-react';
 
 export interface NavItem {
@@ -287,7 +287,14 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
     const messageLower = String(n.message || '').toLowerCase();
     const combined = `${titleLower} ${messageLower}`;
 
+    if (combined.includes('follow-up') || combined.includes('follow up')) {
+      return '/follow-ups';
+    }
+
     if (role === 'nurse') {
+      if (combined.includes('emergency') || combined.includes('resuscitation')) {
+        return '/emergency';
+      }
       if (n.type === 'admission' || n.type === 'discharge' || combined.includes('admission') || combined.includes('discharge')) {
         return '/admissions';
       }
@@ -426,34 +433,41 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
         return [
           { id: 'reception_dashboard', name: 'Dashboard', href: '/reception', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
           { id: 'reception_workflow', name: 'Patient Intake', href: '/reception-workflow', icon: UserCheck, group: 'Daily Workbench', translationKey: 'nav.reception' },
+          { id: 'emergency_dept', name: 'Emergency Dept', href: '/emergency', icon: Siren, group: 'Daily Workbench', translationKey: 'nav.emergency' },
           { id: 'patients', name: 'Patient Directory', href: '/patients', icon: Users, group: 'Records & Schedule', permission: 'patients:view', translationKey: 'nav.patients' },
           { id: 'visit_history', name: 'Visit History', href: '/visit-history', icon: History, group: 'Records & Schedule', permission: 'visit_history:view', translationKey: 'nav.visit_history' },
-          { id: 'appointments', name: 'Appointments', href: '/appointments', icon: Calendar, group: 'Records & Schedule', permission: 'appointments:view', translationKey: 'nav.appointments' }
+          { id: 'appointments', name: 'Appointments', href: '/appointments', icon: Calendar, group: 'Records & Schedule', permission: 'appointments:view', translationKey: 'nav.appointments' },
+          { id: 'follow_ups', name: 'Follow-Ups', href: '/follow-ups', icon: CalendarCheck2, group: 'Records & Schedule', translationKey: 'nav.follow_ups' }
         ];
 
       case 'nurse':
         return [
           { id: 'nurse_dashboard', name: 'Dashboard', href: '/nurse', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'emergency_dept', name: 'Emergency Dept', href: '/emergency', icon: Siren, group: 'Daily Workbench', translationKey: 'nav.emergency' },
           { id: 'vitals', name: 'Vital Signs & Triage', href: '/vitals', icon: Activity, group: 'Daily Workbench', permission: 'vitals:view', translationKey: 'nav.vitals' },
           { id: 'admissions', name: 'Inpatient Admissions', href: '/admissions', icon: Bed, group: 'Daily Workbench', permission: 'admissions:view', translationKey: 'nav.admissions' },
+          { id: 'follow_ups', name: 'Follow-Ups', href: '/follow-ups', icon: CalendarCheck2, group: 'Records & Schedule', translationKey: 'nav.follow_ups' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 
       case 'doctor':
         return [
           { id: 'doctor_dashboard', name: 'Dashboard', href: '/doctor', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'emergency_dept', name: 'Emergency Dept', href: '/emergency', icon: Siren, group: 'Daily Workbench', translationKey: 'nav.emergency' },
           { id: 'consultation', name: 'Clinical Consultations', href: '/consultation', icon: Stethoscope, group: 'Daily Workbench', translationKey: 'nav.consultations' },
           { id: 'prescriptions', name: 'Prescriptions', href: '/prescriptions', icon: Pill, group: 'Records & Schedule', permission: 'prescriptions:view', translationKey: 'nav.prescriptions' },
           { id: 'lab_tests', name: 'Laboratory Orders', href: '/lab-tests', icon: FlaskConical, group: 'Records & Schedule', permission: 'lab_tests:view', translationKey: 'nav.lab_tests' },
           { id: 'radiology', name: 'Radiology & Imaging', href: '/radiology', icon: Scan, group: 'Records & Schedule', permission: 'radiology:view', translationKey: 'nav.radiology' },
           { id: 'admissions', name: 'Admissions', href: '/admissions', icon: Bed, group: 'Records & Schedule', permission: 'admissions:view', translationKey: 'nav.admissions' },
           { id: 'appointments', name: 'Appointments', href: '/appointments', icon: Calendar, group: 'Records & Schedule', permission: 'appointments:view', translationKey: 'nav.appointments' },
+          { id: 'follow_ups', name: 'Follow-Ups', href: '/follow-ups', icon: CalendarCheck2, group: 'Records & Schedule', translationKey: 'nav.follow_ups' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 
       case 'lab_technician':
         return [
           { id: 'lab_dashboard', name: 'Dashboard', href: '/lab-dashboard', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'emergency_dept', name: 'Emergency Dept', href: '/emergency', icon: Siren, group: 'Daily Workbench', translationKey: 'nav.emergency' },
           { id: 'lab_requests', name: 'Test Requests', href: '/lab/requests', icon: FlaskConical, group: 'Daily Workbench', permission: 'lab_tests:view', translationKey: 'nav.lab_requests' },
           { id: 'lab_processing', name: 'Sample Processing', href: '/lab/processing', icon: ClipboardList, group: 'Daily Workbench', permission: 'lab_tests:view', translationKey: 'nav.lab_processing' },
           { id: 'lab_entry', name: 'Results Entry', href: '/lab/entry', icon: FileText, group: 'Daily Workbench', permission: 'lab_tests:view', translationKey: 'nav.lab_entry' },
@@ -465,6 +479,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       case 'radiology_technician':
         return [
           { id: 'radtech_dashboard', name: 'Dashboard', href: '/radiology-technician', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'emergency_dept', name: 'Emergency Dept', href: '/emergency', icon: Siren, group: 'Daily Workbench', translationKey: 'nav.emergency' },
           { id: 'radtech_requests', name: 'Imaging Requests', href: '/radiology/requests', icon: ClipboardList, group: 'Daily Workbench', translationKey: 'nav.radiology_requests' },
           { id: 'radtech_worklist', name: 'Imaging Worklist', href: '/radiology/worklist', icon: Scan, group: 'Daily Workbench', translationKey: 'nav.radiology_worklist' },
           { id: 'radtech_scheduling', name: 'Appointments & Scheduling', href: '/radiology/scheduling', icon: Calendar, group: 'Daily Workbench', translationKey: 'nav.radiology_scheduling' },
@@ -476,6 +491,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       case 'pharmacist':
         return [
           { id: 'pharmacy_dashboard', name: 'Dashboard', href: '/pharmacy', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'emergency_dept', name: 'Emergency Dept', href: '/emergency', icon: Siren, group: 'Daily Workbench', translationKey: 'nav.emergency' },
           { id: 'prescriptions', name: 'Prescriptions', href: '/prescriptions', icon: Pill, group: 'Records & Schedule', permission: 'prescriptions:view', translationKey: 'nav.prescriptions' },
           { id: 'medicines', name: 'Pharmaceutical Catalog', href: '/medicines', icon: Pill, group: 'Records & Schedule', permission: 'medicines:view', translationKey: 'nav.medicines' },
           { id: 'inventory', name: 'Stock & Inventory', href: '/inventory', icon: Package, group: 'Records & Schedule', permission: 'inventory:view', translationKey: 'nav.inventory' },
@@ -485,6 +501,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
       case 'cashier':
         return [
           { id: 'cashier_dashboard', name: 'Dashboard', href: '/cashier', icon: Home, group: 'Daily Workbench', translationKey: 'nav.dashboard' },
+          { id: 'emergency_dept', name: 'Emergency Dept', href: '/emergency', icon: Siren, group: 'Daily Workbench', translationKey: 'nav.emergency' },
           { id: 'cashier_pos', name: 'Cashier POS & Register', href: '/cashier-workflow', icon: Receipt, group: 'Daily Workbench', translationKey: 'nav.cashier' },
           { id: 'invoices', name: 'Patient Invoices', href: '/invoices', icon: FileText, group: 'Records & Schedule', permission: 'invoices:view', translationKey: 'nav.invoices' },
           { id: 'payments', name: 'Payment Transactions', href: '/payments', icon: CreditCard, group: 'Records & Schedule', permission: 'payments:view', translationKey: 'nav.payments' },
@@ -497,6 +514,7 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
           { id: 'opd_smart_queue', name: 'Patient Queue', href: '/opd/smart-queue', icon: Users, group: 'Daily Workbench', permission: 'opd_coordinator:view', translationKey: 'nav.queue_management' },
           { id: 'opd_assignment_queue', name: 'Patient Transfers', href: '/opd/assignment', icon: ArrowLeftRight, group: 'Daily Workbench', permission: 'opd_coordinator:assign', translationKey: 'nav.opd_coordinator' },
           { id: 'opd_reports', name: 'Reports', href: '/opd/reports', icon: BarChart2, group: 'Records & Schedule', permission: 'opd_coordinator:view', translationKey: 'nav.reports' },
+          { id: 'follow_ups', name: 'Follow-Ups', href: '/follow-ups', icon: CalendarCheck2, group: 'Records & Schedule', translationKey: 'nav.follow_ups' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
 

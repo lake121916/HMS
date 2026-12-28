@@ -4,15 +4,18 @@ class LabTestModel {
   static async findAll({ patientId, doctorId, status, role, userId }) {
     let query = `
       SELECT lt.*, p.first_name||' '||p.last_name AS patient_name,
-        'PAT-' || p.id AS patient_mrn,
+        COALESCE(p.temporary_mrn, 'PAT-' || p.id) AS patient_mrn,
         p.gender AS patient_gender,
         p.date_of_birth AS patient_dob,
         p.phone AS patient_phone,
+        pe.encounter_type,
+        (LOWER(COALESCE(pe.encounter_type, '')) = 'emergency' OR LOWER(COALESCE(lt.priority, '')) IN ('stat', 'emergency')) AS is_emergency,
         d.first_name||' '||d.last_name AS doctor_name,
         lr.results, lr.reference_range, lr.is_abnormal, lr.result_date, lr.notes AS result_notes,
         u_tech.first_name||' '||u_tech.last_name AS technician_name
       FROM lab_tests lt
       JOIN patients p ON lt.patient_id = p.id
+      LEFT JOIN patient_encounters pe ON lt.encounter_id = pe.id
       LEFT JOIN doctors d ON lt.doctor_id = d.id
       LEFT JOIN lab_results lr ON lr.id = (
         SELECT id FROM lab_results WHERE lab_test_id = lt.id ORDER BY result_date DESC, id DESC LIMIT 1
@@ -44,7 +47,11 @@ class LabTestModel {
       params.push(status);
     }
 
-    query += ' ORDER BY lt.requested_date DESC';
+    query += ` ORDER BY
+      CASE LOWER(COALESCE(lt.priority, 'normal'))
+        WHEN 'stat' THEN 1 WHEN 'emergency' THEN 1 WHEN 'urgent' THEN 2 WHEN 'high' THEN 3 ELSE 4
+      END,
+      lt.requested_date DESC`;
     const result = await pool.query(query, params);
     return result.rows;
   }

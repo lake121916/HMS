@@ -52,10 +52,12 @@ router.get('/', authenticate, authorize('doctor', 'nurse', 'pharmacist', 'admin'
       SELECT 
         pr.*,
         p.first_name || ' ' || p.last_name AS patient_name,
-        'AKEH-' || LPAD(p.id::text, 4, '0') AS patient_mrn,
+        COALESCE(p.temporary_mrn, 'AKEH-' || LPAD(p.id::text, 4, '0')) AS patient_mrn,
         p.gender AS patient_gender,
         p.phone AS patient_phone,
         p.date_of_birth AS patient_dob,
+        pe.encounter_type,
+        (LOWER(COALESCE(pe.encounter_type, '')) = 'emergency' OR LOWER(COALESCE(pr.priority, 'routine')) IN ('emergency', 'stat')) AS is_emergency,
         d.first_name || ' ' || d.last_name AS doctor_name,
         COALESCE(dept.name, 'General OPD') AS doctor_department,
         m.id AS mapped_med_id,
@@ -74,6 +76,7 @@ router.get('/', authenticate, authorize('doctor', 'nurse', 'pharmacist', 'admin'
         u_disp.email AS dispensed_by_name
       FROM prescriptions pr
       JOIN patients p ON pr.patient_id = p.id
+      LEFT JOIN patient_encounters pe ON pr.encounter_id = pe.id
       JOIN doctors d ON pr.doctor_id = d.id
       LEFT JOIN departments dept ON d.department_id = dept.id
       LEFT JOIN medicines m ON (
@@ -154,7 +157,11 @@ router.get('/', authenticate, authorize('doctor', 'nurse', 'pharmacist', 'admin'
       idx++;
     }
 
-    query += ' ORDER BY pr.prescribed_date DESC';
+    query += ` ORDER BY
+      CASE LOWER(COALESCE(pr.priority, 'routine'))
+        WHEN 'stat' THEN 1 WHEN 'emergency' THEN 1 WHEN 'urgent' THEN 2 ELSE 3
+      END,
+      pr.prescribed_date DESC`;
     const result = await pool.query(query, params);
 
     res.json({ success: true, data: { prescriptions: result.rows } });
@@ -385,15 +392,28 @@ router.post('/', authenticate, authorize('doctor', 'super_admin', 'admin'), pres
     // Expiry date defaults to 30 days from now
     const calcExpiry = expiry_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
+    // Resolve priority (auto-escalate to 'emergency' on emergency encounters)
+    let resolvedPriority = req.body.priority ? String(req.body.priority).toLowerCase().trim() : '';
+    if (!['routine', 'normal', 'urgent', 'emergency', 'stat'].includes(resolvedPriority)) {
+      resolvedPriority = '';
+    }
+    if (!resolvedPriority && encounter_id) {
+      const encTypeRes = await pool.query(`SELECT encounter_type FROM patient_encounters WHERE id = $1`, [encounter_id]).catch(() => ({ rows: [] }));
+      if (String(encTypeRes.rows?.[0]?.encounter_type || '').toLowerCase() === 'emergency') {
+        resolvedPriority = 'emergency';
+      }
+    }
+    if (!resolvedPriority) resolvedPriority = 'routine';
+
     // 2. Create Prescription Record
     const result = await pool.query(
       `INSERT INTO prescriptions
          (patient_id, doctor_id, diagnosis_id, medication_name, dosage, frequency, duration, instructions, 
-          encounter_id, quantity, quantity_dispensed, status, workflow_status, is_dispensed, medication_id, expiry_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, 'Pending', 'pending', false, $11, $12) 
+          encounter_id, quantity, quantity_dispensed, status, workflow_status, is_dispensed, medication_id, expiry_date, priority)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, 'Pending', 'pending', false, $11, $12, $13) 
        RETURNING *`,
       [patient_id, doctorId, diagnosis_id || null, medication_name, dosage, frequency, duration, instructions || null, 
-       encounter_id || null, parseInt(quantity, 10) || 1, resolvedMedId || null, calcExpiry]
+       encounter_id || null, parseInt(quantity, 10) || 1, resolvedMedId || null, calcExpiry, resolvedPriority]
     );
     const prescription = result.rows[0];
 
@@ -457,21 +477,24 @@ router.post('/', authenticate, authorize('doctor', 'super_admin', 'admin'), pres
     try {
       const pat = await notificationService.resolvePatientSummary(patient_id);
       const qtyNum = parseInt(quantity, 10) || 1;
+      const isEmergencyRx = ['emergency', 'stat'].includes(String(resolvedPriority || '').toLowerCase());
       socketService.emitToRole('pharmacist', 'new-prescription-order', {
         prescription,
         patientId: patient_id,
         medicationName: medication_name,
         quantity: qtyNum,
+        priority: resolvedPriority,
+        isEmergency: isEmergencyRx,
         timestamp: new Date().toISOString()
       });
 
       await notificationService.notifyRoles({
         roles: ['pharmacist'],
         patientId: patient_id,
-        type: 'prescription',
-        title: 'New Prescription Ordered',
-        message: `${medication_name} (Qty: ${qtyNum}) prescribed for ${pat.name}.`,
-        metadata: { prescription_id: prescription.id, medication_name },
+        type: isEmergencyRx ? 'alert' : 'prescription',
+        title: isEmergencyRx ? 'EMERGENCY Prescription Order' : 'New Prescription Order',
+        message: `${medication_name} (${qtyNum}) prescribed for ${pat.name} — Priority: ${resolvedPriority.toUpperCase()}.`,
+        metadata: { prescription_id: prescription.id, priority: resolvedPriority, is_emergency: isEmergencyRx },
         excludeUserId: req.user.id
       });
     } catch (sockErr) {

@@ -3,15 +3,11 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
-  CreditCard,
   Droplet,
-  Heart,
   Info,
   Mail,
   MapPin,
   Phone,
-  Shield,
-  ShieldCheck,
   Siren,
   User,
   UserCheck,
@@ -29,7 +25,7 @@ import {
   validatePhoneWithCountry,
 } from './forms';
 
-export type IntakePathway = 'self_pay' | 'cbhi' | 'indigent' | 'emergency';
+export type IntakePathway = 'self_pay' | 'emergency';
 export type AllergyStatusOption = 'unknown' | 'no_known' | 'reports';
 
 export interface PatientRegistrationResult {
@@ -78,23 +74,14 @@ interface FormState {
   address: string;
   emergencyContactName: string;
   emergencyContactPhone: string;
-  insuranceProvider: string;
-  insuranceNumber: string;
   medicalHistory: string;
   allergyStatus: AllergyStatusOption;
   allergiesText: string;
   intakePathway: IntakePathway;
-  waiverReason: string;
   sendToTriageNow: boolean;
 }
 
 const BLOOD_TYPES = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
-const INSURANCE_PROVIDERS = [
-  'Ethiopian CBHI (Community-Based Health Insurance)',
-  'Indigent / Kebele Fee Waiver Program',
-  'Private Health Insurance',
-  'Employer / Institutional Coverage',
-];
 const NAME_RE = /^[a-zA-Z\s'-]+$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -142,13 +129,10 @@ const buildInitialForm = (
       address: initialPatient.address || '',
       emergencyContactName: initialPatient.emergency_contact_name || '',
       emergencyContactPhone: toFullEthPhone(initialPatient.emergency_contact_phone),
-      insuranceProvider: initialPatient.insurance_number ? INSURANCE_PROVIDERS[0] : '',
-      insuranceNumber: initialPatient.insurance_number || '',
       medicalHistory: initialPatient.medical_history || '',
       allergyStatus: parsedAllergy.status,
       allergiesText: parsedAllergy.text,
       intakePathway: 'self_pay',
-      waiverReason: 'CBHI Membership Booklet Verified',
       sendToTriageNow: false,
     };
   }
@@ -166,13 +150,10 @@ const buildInitialForm = (
     address: '',
     emergencyContactName: '',
     emergencyContactPhone: '',
-    insuranceProvider: '',
-    insuranceNumber: '',
     medicalHistory: '',
     allergyStatus: 'unknown',
     allergiesText: '',
     intakePathway: 'self_pay',
-    waiverReason: 'CBHI Membership Booklet Verified',
     sendToTriageNow: defaultSendToTriage,
   };
 };
@@ -214,19 +195,7 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
   if (!isOpen) return null;
 
   const updateField = <K extends keyof FormState>(key: K, value: FormState[K]) => {
-    setForm(prev => {
-      const next = { ...prev, [key]: value };
-      if (key === 'intakePathway') {
-        if (value === 'cbhi' && !prev.insuranceProvider) {
-          next.insuranceProvider = INSURANCE_PROVIDERS[0];
-          next.waiverReason = 'CBHI Membership Booklet Verified';
-        } else if (value === 'indigent') {
-          next.insuranceProvider = INSURANCE_PROVIDERS[1];
-          next.waiverReason = 'Indigent Eligibility Verified & Approved';
-        }
-      }
-      return next;
-    });
+    setForm(prev => ({ ...prev, [key]: value }));
     if (formErrors[key]) {
       setFormErrors(prev => ({ ...prev, [key]: '' }));
     }
@@ -310,14 +279,6 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
       errors.emergencyContactPhone = emergencyPhoneErr;
     }
 
-    if (!isEdit && form.intakePathway === 'cbhi') {
-      if (!form.insuranceNumber.trim()) {
-        errors.insuranceNumber = 'CBHI Booklet / Policy number is required for CBHI pathway';
-      } else if (form.insuranceNumber.trim().length < 5) {
-        errors.insuranceNumber = 'CBHI policy number must be at least 5 characters';
-      }
-    }
-
     if (form.allergyStatus === 'reports' && !form.allergiesText.trim()) {
       errors.allergiesText = 'Please describe the reported allergies or select Unknown / No Known Allergies';
     }
@@ -376,7 +337,6 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
           allergies: effectiveAllergy,
           emergencyContactName: form.emergencyContactName.trim() || undefined,
           emergencyContactPhone: toFullEthPhone(form.emergencyContactPhone) || undefined,
-          insuranceNumber: form.insuranceNumber.trim() || undefined,
           medicalHistory: form.medicalHistory.trim() || undefined,
         };
         const res = await api.put(`/patients/${initialPatient.id}`, updatePayload);
@@ -418,15 +378,9 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
         emergency_contact_name: form.emergencyContactName.trim() || undefined,
         emergencyContactPhone: toFullEthPhone(form.emergencyContactPhone) || undefined,
         emergency_contact_phone: toFullEthPhone(form.emergencyContactPhone) || undefined,
-        insuranceNumber: form.insuranceNumber.trim() || undefined,
-        insurance_number: form.insuranceNumber.trim() || undefined,
         medicalHistory: form.medicalHistory.trim() || undefined,
         medical_history: form.medicalHistory.trim() || undefined,
         intake_pathway: form.intakePathway,
-        waiver_reason:
-          form.intakePathway === 'cbhi' || form.intakePathway === 'indigent'
-            ? (form.waiverReason || (form.intakePathway === 'indigent' ? 'Indigent Eligibility Approved' : 'CBHI Membership Booklet Verified'))
-            : undefined,
         allow_duplicate: allowDuplicate,
         idempotency_key: idempotencyKeyRef.current,
       };
@@ -632,13 +586,13 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
             </div>
           )}
 
-          {/* Select Intake Pathway (4 Cards) */}
+          {/* Select Intake Pathway (2 Cards: Self-Pay & Emergency) */}
           {!isEdit && (
             <div className="space-y-2.5">
               <label className="block text-xs font-bold text-slate-900 dark:text-white">
                 Select Intake Pathway <span className="text-red-500">*</span>
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* 1. Self-Pay */}
                 <button
                   type="button"
@@ -672,67 +626,7 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
                   </p>
                 </button>
 
-                {/* 2. CBHI */}
-                <button
-                  type="button"
-                  onClick={() => updateField('intakePathway', 'cbhi')}
-                  className={`relative p-3.5 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer ${
-                    form.intakePathway === 'cbhi'
-                      ? 'border-primary ring-2 ring-primary/15 bg-blue-50/70 dark:bg-blue-950/30'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary/40'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2 w-full">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-blue-100/80 dark:bg-blue-900/50 text-primary flex items-center justify-center shrink-0">
-                        <ShieldCheck className="w-4 h-4" />
-                      </div>
-                      <div className="font-bold text-xs text-slate-900 dark:text-white">2. CBHI</div>
-                    </div>
-                    <input
-                      type="radio"
-                      name="intake_pathway"
-                      checked={form.intakePathway === 'cbhi'}
-                      onChange={() => updateField('intakePathway', 'cbhi')}
-                      className="mt-1 accent-primary"
-                    />
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2.5 leading-snug">
-                    Verify CBHI eligibility and apply fee waiver.
-                  </p>
-                </button>
-
-                {/* 3. Indigent */}
-                <button
-                  type="button"
-                  onClick={() => updateField('intakePathway', 'indigent')}
-                  className={`relative p-3.5 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer ${
-                    form.intakePathway === 'indigent'
-                      ? 'border-primary ring-2 ring-primary/15 bg-blue-50/70 dark:bg-blue-950/30'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary/40'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2 w-full">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-blue-100/80 dark:bg-blue-900/50 text-primary flex items-center justify-center shrink-0">
-                        <Heart className="w-4 h-4" />
-                      </div>
-                      <div className="font-bold text-xs text-slate-900 dark:text-white">3. Indigent</div>
-                    </div>
-                    <input
-                      type="radio"
-                      name="intake_pathway"
-                      checked={form.intakePathway === 'indigent'}
-                      onChange={() => updateField('intakePathway', 'indigent')}
-                      className="mt-1 accent-primary"
-                    />
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2.5 leading-snug">
-                    Verify eligibility and record approval.
-                  </p>
-                </button>
-
-                {/* 4. Emergency */}
+                {/* 2. Emergency */}
                 <button
                   type="button"
                   onClick={() => updateField('intakePathway', 'emergency')}
@@ -747,7 +641,7 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
                       <div className="w-8 h-8 rounded-lg bg-red-100 dark:bg-red-900/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
                         <Siren className="w-4 h-4" />
                       </div>
-                      <div className="font-bold text-xs text-red-700 dark:text-red-300">4. Emergency</div>
+                      <div className="font-bold text-xs text-red-700 dark:text-red-300">2. Emergency</div>
                     </div>
                     <input
                       type="radio"
@@ -1042,81 +936,7 @@ const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> = ({
             </div>
           </div>
 
-          {/* Card 3: Insurance Information */}
-          <div className="bg-white dark:bg-slate-900/80 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-primary flex items-center justify-center shrink-0">
-                <Shield className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-tight">
-                  Insurance Information
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Only required for CBHI or other insurance pathways.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-[1fr_1.6fr] gap-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  Insurance Provider
-                </label>
-                <select
-                  value={form.insuranceProvider}
-                  onChange={(e) => updateField('insuranceProvider', e.target.value)}
-                  className={inputBase(undefined, false)}
-                >
-                  <option value="">Select insurance provider</option>
-                  {INSURANCE_PROVIDERS.map((prov) => (
-                    <option key={prov} value={prov}>
-                      {prov}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  Insurance / Policy Number
-                  {!isEdit && form.intakePathway === 'cbhi' && <span className="text-red-500"> *</span>}
-                </label>
-                <div className="relative">
-                  <CreditCard className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    required={!isEdit && form.intakePathway === 'cbhi'}
-                    placeholder="Enter policy number"
-                    value={form.insuranceNumber}
-                    onChange={(e) => updateField('insuranceNumber', e.target.value)}
-                    className={inputBase(formErrors.insuranceNumber)}
-                  />
-                </div>
-                {formErrors.insuranceNumber && (
-                  <p className="text-[10px] text-red-500 mt-1">{formErrors.insuranceNumber}</p>
-                )}
-              </div>
-            </div>
-
-            {!isEdit && (form.intakePathway === 'cbhi' || form.intakePathway === 'indigent') && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                  {form.intakePathway === 'indigent'
-                    ? 'Indigent Approval Reference / Reason'
-                    : 'CBHI Waiver Verification Note'}
-                </label>
-                <input
-                  type="text"
-                  value={form.waiverReason}
-                  onChange={(e) => updateField('waiverReason', e.target.value)}
-                  className={inputBase(undefined, false)}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Card 4: Patient-reported Allergy Information */}
+          {/* Card 3: Patient-reported Allergy Information */}
           <div className="bg-white dark:bg-slate-900/80 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 space-y-3">
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-500 flex items-center justify-center shrink-0">

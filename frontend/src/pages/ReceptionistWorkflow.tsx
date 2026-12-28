@@ -6,6 +6,8 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
+import { getHospitalSocket } from '../services/socket';
 import api from '../services/api';
 import {
   Search, UserPlus, Users, Clock,
@@ -297,6 +299,7 @@ const MiniWaveSvg: React.FC<{ color: string }> = ({ color }) => (
 
 const ReceptionistWorkflow: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
 
@@ -350,7 +353,20 @@ const ReceptionistWorkflow: React.FC = () => {
     fetchEncounters();
     fetchInvoices();
     fetchIncompleteEmergencyPatients();
-  }, []);
+
+    const socket = getHospitalSocket(user);
+    if (!socket) return;
+    const onLiveUpdate = () => {
+      fetchEncounters();
+      fetchIncompleteEmergencyPatients();
+    };
+    socket.on('emergency:alert', onLiveUpdate);
+    socket.on('encounter:status_changed', onLiveUpdate);
+    return () => {
+      socket.off('emergency:alert', onLiveUpdate);
+      socket.off('encounter:status_changed', onLiveUpdate);
+    };
+  }, [user?.id, user?.role]);
 
   useEffect(() => {
     if (!openMenuKey) return;
@@ -479,30 +495,6 @@ const ReceptionistWorkflow: React.FC = () => {
       }
     } catch {
       // ignore
-    }
-  };
-
-  const applyCbhiWaiver = async (invoiceId: number) => {
-    const lockKey = `cbhi:${invoiceId}`;
-    if (actionLockRef.current === lockKey || loading) return;
-    actionLockRef.current = lockKey;
-    try {
-      setLoading(true);
-      await api.put(`/invoices/${invoiceId}`, {
-        status: 'paid',
-        discount: 50.0,
-        notes: 'CBHI Member Card Verified - 100% Intake Card Fee Covered (Waiver Applied)',
-      });
-      showToast('success', 'CBHI Verification Applied! 50 ETB card fee waived.');
-      fetchInvoices();
-      if (selectedPatient) {
-        fetchPatientInvoice(selectedPatient.id);
-      }
-    } catch (err: any) {
-      showToast('error', err.response?.data?.message || 'Failed to apply CBHI waiver');
-    } finally {
-      actionLockRef.current = null;
-      setLoading(false);
     }
   };
 
@@ -668,8 +660,22 @@ const ReceptionistWorkflow: React.FC = () => {
   const yesterdayKey = toLocalDateKey(new Date(Date.now() - 24 * 60 * 60 * 1000));
   const weekStartKey = toLocalDateKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
 
+  const isActiveEmergencyWaiting = (e: Encounter) => {
+    const isEmg =
+      String(e.encounter_type || '').toLowerCase() === 'emergency' ||
+      String(e.intake_pathway || '').toLowerCase() === 'emergency';
+    const st = String(e.status || '').toLowerCase();
+    return isEmg && ['registered', 'waiting_for_triage', 'in_triage'].includes(st);
+  };
+
   const todayEncounters = useMemo(
-    () => encounters.filter((e) => toLocalDateKey(e.created_at) === todayKey),
+    () =>
+      encounters.filter(
+        (e) =>
+          toLocalDateKey(e.created_at) === todayKey ||
+          toLocalDateKey(e.updated_at) === todayKey ||
+          isActiveEmergencyWaiting(e)
+      ),
     [encounters, todayKey]
   );
 
@@ -681,8 +687,11 @@ const ReceptionistWorkflow: React.FC = () => {
   const dateFilteredEncounters = useMemo(() => {
     return encounters.filter((e) => {
       const key = toLocalDateKey(e.created_at);
+      const updKey = toLocalDateKey(e.updated_at);
+      if (dateRange === 'today') {
+        return key === todayKey || updKey === todayKey || isActiveEmergencyWaiting(e);
+      }
       if (!key) return false;
-      if (dateRange === 'today') return key === todayKey;
       if (dateRange === 'yesterday') return key === yesterdayKey;
       if (dateRange === 'week') return key >= weekStartKey && key <= todayKey;
       if (dateRange === 'custom') {
@@ -2112,7 +2121,7 @@ const ReceptionistWorkflow: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Intake Card Fee & CBHI Status (only when invoice exists or pending) */}
+                    {/* Intake Card Fee Status (only when invoice exists or pending) */}
                     {selectedPatientInvoice && (
                       <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-3.5 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
@@ -2126,24 +2135,19 @@ const ReceptionistWorkflow: React.FC = () => {
                             className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
                               selectedPatientInvoice.status === 'paid'
                                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                                : (selectedPatientInvoice.notes || '').includes('CBHI')
-                                  ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
-                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
                             }`}
                           >
                             {selectedPatientInvoice.status === 'paid'
                               ? 'Paid ✓'
                               : selectedPatientInvoice.status === 'deferred'
                                 ? 'Deferred (Emergency Care First)'
-                                : (selectedPatientInvoice.notes || '').includes('CBHI')
-                                  ? 'CBHI Waived ✓'
-                                  : 'Pending Cashier'}
+                                : 'Pending Cashier'}
                           </span>
                         </div>
 
                         {selectedPatientInvoice.status !== 'paid' &&
-                          selectedPatientInvoice.status !== 'deferred' &&
-                          !(selectedPatientInvoice.notes || '').includes('CBHI') && (
+                          selectedPatientInvoice.status !== 'deferred' && (
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
                               <button
                                 type="button"
@@ -2152,16 +2156,6 @@ const ReceptionistWorkflow: React.FC = () => {
                               >
                                 <Banknote className="h-3.5 w-3.5" />
                                 <span>Send to Cashier (Pay 50 ETB)</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={loading}
-                                onClick={() => applyCbhiWaiver(selectedPatientInvoice.id)}
-                                className="flex items-center justify-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800/80 rounded-xl text-xs font-semibold transition cursor-pointer"
-                                title="Verify Ethiopian CBHI insurance card and waive 50 ETB fee"
-                              >
-                                <ShieldCheck className="h-3.5 w-3.5" />
-                                <span>Apply CBHI Waiver</span>
                               </button>
                             </div>
                           )}
@@ -2302,11 +2296,7 @@ const ReceptionistWorkflow: React.FC = () => {
         }}
         onSuccess={({ patient, pathway, sentToTriage }) => {
           let successMsg = `Patient ${patient.first_name} ${patient.last_name} registered successfully!`;
-          if (pathway === 'cbhi') {
-            successMsg += ' CBHI 50 ETB fee waived & authorized for Triage queue.';
-          } else if (pathway === 'indigent') {
-            successMsg += ' Indigent 50 ETB fee waived & authorized for Triage queue.';
-          } else if (pathway === 'emergency') {
+          if (pathway === 'emergency') {
             successMsg += ' Emergency intake priority activated; billing deferred.';
           } else if (sentToTriage) {
             successMsg += ' Sent directly to Triage queue.';
@@ -2321,6 +2311,12 @@ const ReceptionistWorkflow: React.FC = () => {
           fetchPatientInvoice(patient.id);
           fetchInvoices();
           fetchEncounters();
+          if (pathway === 'emergency') {
+            setDateRange('today');
+            setStatusFilterTab('all');
+            setSearch('');
+            fetchIncompleteEmergencyPatients();
+          }
           setShowRegForm(false);
           setPatients((prev) => [patient, ...prev.filter((p) => p.id !== patient.id)]);
         }}
@@ -2356,6 +2352,36 @@ const ReceptionistWorkflow: React.FC = () => {
         onSuccess={async ({ patient, encounter, tempMrn }) => {
           setShowEmergencyModal(false);
           const idLabel = tempMrn || patient?.mrn || `PAT-${patient?.id}`;
+          setDateRange('today');
+          setStatusFilterTab('all');
+          setSearch('');
+          if (patient?.id) {
+            setPatients((prev) => [patient, ...prev.filter((p) => p.id !== patient.id)]);
+          }
+          if (encounter?.id) {
+            const optimisticEnc: Encounter = {
+              id: encounter.id,
+              encounter_number: encounter.encounter_number || `ENC-${encounter.id}`,
+              patient_id: patient?.id || encounter.patient_id,
+              encounter_type: 'emergency',
+              intake_pathway: 'emergency',
+              billing_status: 'deferred',
+              status: String(encounter.status || 'waiting_for_triage').toLowerCase(),
+              first_name: patient?.first_name || 'Emergency',
+              last_name: patient?.last_name || idLabel,
+              phone: patient?.phone,
+              date_of_birth: patient?.date_of_birth,
+              estimated_age: patient?.estimated_age,
+              gender: patient?.gender,
+              mrn: idLabel,
+              temporary_mrn: tempMrn || patient?.temporary_mrn || null,
+              is_unidentified: Boolean(patient?.is_unidentified),
+              registration_incomplete: Boolean(patient?.registration_incomplete),
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            };
+            setEncounters((prev) => [optimisticEnc, ...prev.filter((e) => e.id !== optimisticEnc.id)]);
+          }
           setRegSuccessNotice(
             `Emergency patient ${patient?.first_name || ''} ${patient?.last_name || ''} (${idLabel}) routed immediately to Emergency Triage (${encounter?.encounter_number || ''}). Registration fee deferred.`
           );

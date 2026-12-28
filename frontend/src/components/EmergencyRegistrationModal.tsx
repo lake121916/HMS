@@ -70,6 +70,7 @@ const EmergencyRegistrationModal: React.FC<EmergencyRegistrationModalProps> = ({
   const [phone, setPhone] = useState('');
   const [emergencyContactName, setEmergencyContactName] = useState('');
   const [emergencyContactPhone, setEmergencyContactPhone] = useState('');
+  const [arrivalMethod, setArrivalMethod] = useState('walk_in');
   const [chiefComplaint, setChiefComplaint] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [checkingInPatientId, setCheckingInPatientId] = useState<number | null>(null);
@@ -123,6 +124,7 @@ const EmergencyRegistrationModal: React.FC<EmergencyRegistrationModalProps> = ({
     setPhone('');
     setEmergencyContactName('');
     setEmergencyContactPhone('');
+    setArrivalMethod('walk_in');
     setChiefComplaint('');
     setErrorMsg('');
     setDuplicateMatches([]);
@@ -148,6 +150,7 @@ const EmergencyRegistrationModal: React.FC<EmergencyRegistrationModalProps> = ({
         {
           mode: 'existing',
           existing_patient_id: patient.id,
+          arrival_method: arrivalMethod,
           chief_complaint: chiefComplaint.trim() || undefined,
           idempotency_key: idemKey
         },
@@ -201,6 +204,7 @@ const EmergencyRegistrationModal: React.FC<EmergencyRegistrationModalProps> = ({
               mode: 'unidentified',
               estimated_age: estimatedAge ? parseInt(estimatedAge, 10) : null,
               gender,
+              arrival_method: arrivalMethod,
               chief_complaint: chiefComplaint.trim() || 'Unconscious / Unknown Emergency Arrival',
               idempotency_key: idemKey
             }
@@ -214,6 +218,7 @@ const EmergencyRegistrationModal: React.FC<EmergencyRegistrationModalProps> = ({
               phone: phone.trim() || undefined,
               emergency_contact_name: emergencyContactName.trim() || undefined,
               emergency_contact_phone: emergencyContactPhone.trim() || undefined,
+              arrival_method: arrivalMethod,
               chief_complaint: chiefComplaint.trim() || undefined,
               allow_duplicate: allowDuplicate,
               idempotency_key: idemKey
@@ -248,7 +253,7 @@ const EmergencyRegistrationModal: React.FC<EmergencyRegistrationModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[130] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="emergency-intake-modal-title"
@@ -617,21 +622,40 @@ const EmergencyRegistrationModal: React.FC<EmergencyRegistrationModalProps> = ({
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Presenting Emergency / Brief Note <span className="text-slate-400 font-normal">(optional — visible immediately to triage nurse)</span>
-              </label>
-              <input
-                type="text"
-                value={chiefComplaint}
-                onChange={(e) => setChiefComplaint(e.target.value)}
-                placeholder={
-                  mode === 'unidentified'
-                    ? 'e.g., Unconscious road traffic accident arrival'
-                    : 'e.g., Severe chest pain / acute trauma / high fever'
-                }
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Arrival Method <span className="text-slate-400 font-normal">(optional)</span>
+                </label>
+                <select
+                  value={arrivalMethod}
+                  onChange={(e) => setArrivalMethod(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                >
+                  <option value="walk_in">Walk-In</option>
+                  <option value="ambulance">Ambulance</option>
+                  <option value="brought_by_family">Brought by Family</option>
+                  <option value="referral">External Referral</option>
+                  <option value="police">Police / Rescue</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Presenting Emergency / Brief Note <span className="text-slate-400 font-normal">(optional — visible immediately to triage nurse)</span>
+                </label>
+                <input
+                  type="text"
+                  value={chiefComplaint}
+                  onChange={(e) => setChiefComplaint(e.target.value)}
+                  placeholder={
+                    mode === 'unidentified'
+                      ? 'e.g., Unconscious road traffic accident arrival'
+                      : 'e.g., Severe chest pain / acute trauma / high fever'
+                  }
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
             </div>
           </div>
         </div>

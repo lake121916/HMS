@@ -60,6 +60,7 @@ const DoctorDashboardPage = lazyWithRetry(() => import('./pages/DoctorDashboardP
 const PatientsPage = lazyWithRetry(() => import('./pages/PatientsPage'));
 const DoctorsPage = lazyWithRetry(() => import('./pages/DoctorsPage'));
 const AppointmentsPage = lazyWithRetry(() => import('./pages/AppointmentsPage'));
+const FollowUpsPage = lazyWithRetry(() => import('./pages/FollowUpsPage'));
 const VitalsPage = lazyWithRetry(() => import('./pages/VitalsPage'));
 const PrescriptionsPage = lazyWithRetry(() => import('./pages/PrescriptionsPage'));
 const LabTestsPage = lazyWithRetry(() => import('./pages/LabTestsPage'));
@@ -84,6 +85,7 @@ const FinanceReportsPage = lazyWithRetry(() => import('./pages/FinanceReportsPag
 
 // ── Workflow pages ───────────────────────────────────────────────────────────
 const ReceptionistWorkflow = lazyWithRetry(() => import('./pages/ReceptionistWorkflow'));
+const EmergencyDepartmentPage = lazyWithRetry(() => import('./pages/EmergencyDepartmentPage'));
 const TriageDashboard = lazyWithRetry(() => import('./pages/TriageDashboard'));
 const DoctorConsultationPage = lazyWithRetry(() => import('./pages/DoctorConsultationPage'));
 const LabTechDashboard = lazyWithRetry(() => import('./pages/LabTechDashboard'));
@@ -122,11 +124,11 @@ const OPDAssignmentAuditPage = lazyWithRetry(() => import('./pages/opd/OPDAssign
 
 // ── Role permission map ──────────────────────────────────────────────────────
 const ALL_PAGES = [
-  'dashboard', 'super-admin-dashboard', 'medical-director-dashboard', 'doctor-dashboard', 'patients', 'doctors', 'appointments',
+  'dashboard', 'super-admin-dashboard', 'medical-director-dashboard', 'doctor-dashboard', 'patients', 'doctors', 'appointments', 'follow-ups',
   'vitals', 'prescriptions', 'lab-tests', 'admissions', 'invoices', 'payments',
   'reception', 'medicines', 'inventory', 'beds', 'reports', 'admin',
   'departments-admin', 'cashier', 'cashier-dashboard', 'insurance', 'blood-bank', 'audit', 'radiology',
-  'finance-reports', 'reception-workflow', 'triage', 'nurse',
+  'finance-reports', 'reception-workflow', 'emergency', 'triage', 'nurse',
   'consultation', 'lab-dashboard', 'radiology-technician', 'pharmacy', 'cashier-workflow',
   'services-admin', 'shifts', 'queue-management', 'qr-scanner', 'qr-audit', 'visit-history',
   'birth-certificates', 'death-certificates', 'scholarships', 'specializations',
@@ -143,6 +145,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   hospital_manager: [
     'medical-director-dashboard',
     'dashboard',
+    'emergency',
     'queue-management',
     'departments-admin',
     'doctors',
@@ -154,6 +157,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'shifts',
     'qr-scanner',
     'visit-history',
+    'follow-ups',
     'opd-dashboard',
     'opd-smart-queue',
     'opd-vitals-completed',
@@ -180,6 +184,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'opd-reports',
     'opd-analytics',
     'opd-assignment-audit',
+    'follow-ups',
     'queue-management'
   ],
   opd_manager: [
@@ -194,15 +199,16 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'opd-reports',
     'opd-analytics',
     'opd-assignment-audit',
+    'follow-ups',
     'queue-management'
   ],
-  receptionist:     ['dashboard', 'patients', 'visit-history', 'appointments', 'admissions', 'reception', 'reception-workflow', 'vitals', 'queue-management'],
-  doctor:           ['dashboard', 'shifts', 'doctor-dashboard', 'patients', 'doctors', 'appointments', 'vitals', 'prescriptions', 'lab-tests', 'admissions', 'radiology', 'consultation', 'medicines', 'queue-management'],
-  nurse:            ['dashboard', 'shifts', 'patients', 'appointments', 'vitals', 'admissions', 'triage', 'nurse', 'queue-management'],
-  lab_technician:   ['dashboard', 'shifts', 'lab-tests', 'lab-dashboard', 'patients'],
-  radiology_technician: ['dashboard', 'shifts', 'radiology', 'radiology-technician', 'patients'],
-  pharmacist:       ['dashboard', 'shifts', 'prescriptions', 'medicines', 'inventory', 'pharmacy', 'queue-management'],
-  cashier:          ['dashboard', 'invoices', 'payments', 'cashier', 'cashier-dashboard', 'finance-reports', 'cashier-workflow'],
+  receptionist:     ['dashboard', 'patients', 'visit-history', 'appointments', 'follow-ups', 'admissions', 'reception', 'reception-workflow', 'emergency', 'vitals', 'queue-management'],
+  doctor:           ['dashboard', 'shifts', 'doctor-dashboard', 'patients', 'doctors', 'appointments', 'follow-ups', 'vitals', 'prescriptions', 'lab-tests', 'admissions', 'radiology', 'consultation', 'emergency', 'medicines', 'queue-management'],
+  nurse:            ['dashboard', 'shifts', 'patients', 'appointments', 'follow-ups', 'vitals', 'admissions', 'triage', 'emergency', 'nurse', 'queue-management'],
+  lab_technician:   ['dashboard', 'shifts', 'lab-tests', 'lab-dashboard', 'emergency', 'patients'],
+  radiology_technician: ['dashboard', 'shifts', 'radiology', 'radiology-technician', 'emergency', 'patients'],
+  pharmacist:       ['dashboard', 'shifts', 'prescriptions', 'medicines', 'inventory', 'pharmacy', 'emergency', 'queue-management'],
+  cashier:          ['dashboard', 'invoices', 'payments', 'cashier', 'cashier-dashboard', 'finance-reports', 'cashier-workflow', 'emergency'],
 };
 
 const DEFAULT_ROUTE_BY_ROLE: Record<string, string> = ROLE_DASHBOARD_ROUTES;
@@ -309,6 +315,9 @@ function App() {
                 <Route path="appointments/new" element={
                   <ProtectedRoute page="appointments"><AppointmentsPage /></ProtectedRoute>
                 } />
+                <Route path="follow-ups" element={
+                  <ProtectedRoute page="follow-ups"><FollowUpsPage /></ProtectedRoute>
+                } />
                 <Route path="vitals" element={
                   <ProtectedRoute page="vitals"><VitalsPage /></ProtectedRoute>
                 } />
@@ -388,6 +397,9 @@ function App() {
             {/* ── New Workflow Routes ──────────────────────────────── */}
             <Route path="reception-workflow" element={
               <ProtectedRoute page="reception-workflow"><ReceptionistWorkflow /></ProtectedRoute>
+            } />
+            <Route path="emergency" element={
+              <ProtectedRoute page="emergency"><EmergencyDepartmentPage /></ProtectedRoute>
             } />
             <Route path="visit-history" element={
               <ProtectedRoute page="visit-history"><ReceptionVisitHistoryPage /></ProtectedRoute>

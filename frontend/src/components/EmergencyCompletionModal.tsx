@@ -60,7 +60,6 @@ const EmergencyCompletionModal: React.FC<EmergencyCompletionModalProps> = ({
   const [bloodType, setBloodType] = useState('');
   const [emergencyContactName, setEmergencyContactName] = useState('');
   const [emergencyContactPhone, setEmergencyContactPhone] = useState('');
-  const [insuranceNumber, setInsuranceNumber] = useState('');
   const [saving, setSaving] = useState(false);
 
   const [linkQuery, setLinkQuery] = useState('');
@@ -95,7 +94,6 @@ const EmergencyCompletionModal: React.FC<EmergencyCompletionModalProps> = ({
     setBloodType(patient.blood_type === 'Unknown' ? '' : patient.blood_type || '');
     setEmergencyContactName(patient.emergency_contact_name || '');
     setEmergencyContactPhone(patient.emergency_contact_phone || '');
-    setInsuranceNumber(patient.insurance_number || '');
   }, [isOpen, patient]);
 
   useEffect(() => {
@@ -152,8 +150,7 @@ const EmergencyCompletionModal: React.FC<EmergencyCompletionModalProps> = ({
         address: address.trim() || undefined,
         bloodType: bloodType || undefined,
         emergencyContactName: emergencyContactName.trim() || undefined,
-        emergencyContactPhone: emergencyContactPhone.trim() || undefined,
-        insuranceNumber: insuranceNumber.trim() || undefined
+        emergencyContactPhone: emergencyContactPhone.trim() || undefined
       });
       showToast('success', 'Patient demographics updated without creating duplicate encounters.');
       onCompleted();
@@ -195,7 +192,7 @@ const EmergencyCompletionModal: React.FC<EmergencyCompletionModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[130] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="emergency-completion-title"
@@ -363,18 +360,6 @@ const EmergencyCompletionModal: React.FC<EmergencyCompletionModalProps> = ({
                       <option key={bg} value={bg}>{bg}</option>
                     ))}
                   </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    CBHI / Insurance Number
-                  </label>
-                  <input
-                    type="text"
-                    value={insuranceNumber}
-                    onChange={(e) => setInsuranceNumber(e.target.value)}
-                    placeholder="Optional"
-                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">

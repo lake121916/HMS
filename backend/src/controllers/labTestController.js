@@ -29,21 +29,35 @@ exports.orderLabTest = async (req, res) => {
       if (doc.rows.length) doctorId = doc.rows[0].id;
     }
 
+    let resolvedPriority = priority;
+    if (encounter_id && (!resolvedPriority || String(resolvedPriority).toLowerCase() === 'normal')) {
+      const encTypeRes = await pool.query(`SELECT encounter_type FROM patient_encounters WHERE id = $1`, [encounter_id]).catch(() => ({ rows: [] }));
+      if (String(encTypeRes.rows?.[0]?.encounter_type || '').toLowerCase() === 'emergency') {
+        resolvedPriority = 'stat';
+      }
+    }
+
     const labTest = await LabTestModel.create({
       patientId: patient_id,
       doctorId,
       testName: test_name,
       testType: test_type,
-      priority,
+      priority: resolvedPriority,
       notes,
       encounterId: encounter_id
     });
 
-    // Update encounter status if applicable
+    // Update encounter status (keep 'in_consultation' when patient has an active inpatient admission)
     if (encounter_id) {
       await pool.query(
         `UPDATE patient_encounters SET status = 'services_ordered', updated_at = NOW()
-         WHERE id = $1 AND status = 'in_consultation'`,
+         WHERE id = $1
+           AND LOWER(status) = 'in_consultation'
+           AND NOT EXISTS (
+             SELECT 1 FROM admissions a
+             WHERE (a.encounter_id = patient_encounters.id OR a.patient_id = patient_encounters.patient_id)
+               AND LOWER(COALESCE(a.status, '')) IN ('requested', 'bed_assigned', 'admitted')
+           )`,
         [encounter_id]
       );
     }
@@ -51,21 +65,23 @@ exports.orderLabTest = async (req, res) => {
     // Realtime & persistent notifications to Laboratory
     try {
       const pat = await resolvePatientSummary(patient_id);
+      const isEmergencyOrder = ['stat', 'emergency'].includes(String(resolvedPriority || '').toLowerCase());
       socketService.emitToRole('lab_technician', 'new-lab-order', {
         labTest,
         patientId: patient_id,
         testName: test_name,
-        priority: priority || 'routine',
+        priority: resolvedPriority || 'routine',
+        isEmergency: isEmergencyOrder,
         timestamp: new Date().toISOString()
       });
 
       await notifyRoles({
         roles: ['lab_technician'],
         patientId: patient_id,
-        type: 'lab_result',
-        title: 'New Lab Order Received',
-        message: `${test_name} ordered for ${pat.name} (Priority: ${priority || 'routine'}).`,
-        metadata: { lab_test_id: labTest.id, priority: priority || 'routine' },
+        type: isEmergencyOrder ? 'alert' : 'lab_result',
+        title: isEmergencyOrder ? 'EMERGENCY / STAT Lab Order' : 'New Lab Order Received',
+        message: `${test_name} ordered for ${pat.name} (Priority: ${String(resolvedPriority || 'routine').toUpperCase()}).`,
+        metadata: { lab_test_id: labTest.id, priority: resolvedPriority || 'routine', is_emergency: isEmergencyOrder },
         excludeUserId: req.user.id
       });
     } catch (sockErr) {

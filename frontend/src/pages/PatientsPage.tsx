@@ -814,7 +814,6 @@ const PatientsPage: React.FC = () => {
                 ['Date of Birth', viewing.date_of_birth ? new Date(viewing.date_of_birth).toLocaleDateString() : '—'],
                 ['Gender', viewing.gender || '—'],
                 ['Blood Type', viewing.blood_type || '—'],
-                ['Insurance #', viewing.insurance_number || '—'],
                 ['Emergency Contact', viewing.emergency_contact_name || '—'],
                 ['Emergency Phone', viewing.emergency_contact_phone || '—'],
               ] as [string,string][]).map(([k,v]) => (

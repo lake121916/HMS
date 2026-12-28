@@ -548,7 +548,10 @@ router.get('/triage-queue', authenticate,
     }
 
     const result = await pool.query(`
-      SELECT pe.*, p.first_name, p.last_name, p.date_of_birth, p.estimated_age, p.gender, p.phone, p.blood_type, p.allergies,
+      SELECT pe.*,
+             (pe.created_at AT TIME ZONE 'UTC') AS created_at,
+             (pe.updated_at AT TIME ZONE 'UTC') AS updated_at,
+             p.first_name, p.last_name, p.date_of_birth, p.estimated_age, p.gender, p.phone, p.blood_type, p.allergies,
              p.is_unidentified, p.temporary_mrn, p.registration_incomplete,
              COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,
              ta.temperature, ta.blood_pressure_systolic, ta.blood_pressure_diastolic,
@@ -637,15 +640,20 @@ router.post('/:id/triage', authenticate, authorize('nurse', 'admin', 'super_admi
       temperature, blood_pressure_systolic, blood_pressure_diastolic,
       heart_rate, respiratory_rate, oxygen_saturation, weight, height,
       pain_score, chief_complaint, preliminary_observations, priority = 'normal',
+      warning_signs, fast_track_stabilization = false,
       department_id, doctor_id
     } = req.body;
 
-    if (!chief_complaint) return res.status(400).json({ success: false, message: 'chief_complaint is required' });
+    if (!chief_complaint && !fast_track_stabilization) {
+      return res.status(400).json({ success: false, message: 'chief_complaint is required' });
+    }
+    const effectiveComplaint = String(chief_complaint || '').trim() || 'Fast-track stabilization — full history deferred';
 
-    const isEmergency = ['emergency', 'critical', 'resuscitation'].includes(String(priority).toLowerCase());
-    const normalizedPriority = isEmergency
-      ? 'emergency'
-      : (String(priority).toLowerCase() === 'urgent' ? 'urgent' : 'normal');
+    const rawPrio = String(priority || 'normal').toLowerCase().trim();
+    const isEmergency = ['emergency', 'critical', 'resuscitation'].includes(rawPrio);
+    const normalizedPriority = ['resuscitation', 'emergency', 'urgent', 'less_urgent', 'non_urgent', 'normal'].includes(rawPrio)
+      ? rawPrio
+      : (isEmergency ? 'emergency' : 'normal');
 
     // Strict Rule Enforcement:
     // Triage nurse cannot perform routine doctor assignment. That is strictly OPD Coordinator's responsibility.
@@ -676,25 +684,25 @@ router.post('/:id/triage', authenticate, authorize('nurse', 'admin', 'super_admi
           temperature=$1, blood_pressure_systolic=$2, blood_pressure_diastolic=$3,
           heart_rate=$4, respiratory_rate=$5, oxygen_saturation=$6, weight=$7, height=$8,
           chief_complaint=$9, preliminary_observations=$10, priority=$11,
-          pain_score=$12, bmi=$13, assessed_by=$14, assessed_at=NOW(), updated_at=NOW()
-         WHERE encounter_id=$15`,
+          pain_score=$12, bmi=$13, assessed_by=$14, warning_signs=$15, fast_track_stabilization=$16, assessed_at=NOW(), updated_at=NOW()
+         WHERE encounter_id=$17`,
         [parsedTemp, parsedSys, parsedDia,
          parsedHR, parsedRR, parsedSpO2, parsedWeight, parsedHeight,
-         chief_complaint, preliminary_observations || null, normalizedPriority,
-         parsedPain, calculatedBmi, req.user.id, req.params.id]
+         effectiveComplaint, preliminary_observations || null, normalizedPriority,
+         parsedPain, calculatedBmi, req.user.id, warning_signs || null, Boolean(fast_track_stabilization), req.params.id]
       );
     } else {
       await client.query(
         `INSERT INTO triage_assessments
           (encounter_id, patient_id, temperature, blood_pressure_systolic, blood_pressure_diastolic,
            heart_rate, respiratory_rate, oxygen_saturation, weight, height,
-           chief_complaint, preliminary_observations, priority, pain_score, bmi, assessed_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+           chief_complaint, preliminary_observations, priority, pain_score, bmi, warning_signs, fast_track_stabilization, assessed_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
         [req.params.id, enc.rows[0].patient_id,
          parsedTemp, parsedSys, parsedDia,
          parsedHR, parsedRR, parsedSpO2, parsedWeight, parsedHeight,
-         chief_complaint, preliminary_observations || null, normalizedPriority,
-         parsedPain, calculatedBmi, req.user.id]
+         effectiveComplaint, preliminary_observations || null, normalizedPriority,
+         parsedPain, calculatedBmi, warning_signs || null, Boolean(fast_track_stabilization), req.user.id]
       );
     }
 
@@ -2086,7 +2094,9 @@ router.get('/', authenticate, async (req, res) => {
 
     const result = await pool.query(`
       SELECT ${isReceptionist
-        ? `pe.id, pe.encounter_number, pe.patient_id, pe.encounter_type, pe.intake_pathway, pe.billing_status, pe.status, pe.created_at, pe.updated_at,
+        ? `pe.id, pe.encounter_number, pe.patient_id, pe.encounter_type, pe.intake_pathway, pe.billing_status, pe.status,
+           (pe.created_at AT TIME ZONE 'UTC') AS created_at,
+           (pe.updated_at AT TIME ZONE 'UTC') AS updated_at,
            p.first_name, p.last_name, p.phone, p.date_of_birth, p.estimated_age, p.gender,
            p.is_unidentified, p.temporary_mrn, p.registration_incomplete,
            COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,
@@ -2097,6 +2107,8 @@ router.get('/', authenticate, async (req, res) => {
                : ''
            }`
         : `pe.*,
+           (pe.created_at AT TIME ZONE 'UTC') AS created_at,
+           (pe.updated_at AT TIME ZONE 'UTC') AS updated_at,
            p.first_name, p.last_name, p.phone, p.date_of_birth, p.estimated_age, p.gender,
            p.is_unidentified, p.temporary_mrn, p.registration_incomplete,
            COALESCE(p.temporary_mrn, CONCAT('PAT-', LPAD(p.id::text, 4, '0'))) AS mrn,

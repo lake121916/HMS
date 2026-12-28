@@ -177,12 +177,14 @@ router.get('/', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
     const result = await pool.query(`
       SELECT ro.*,
              p.first_name || ' ' || p.last_name AS patient_name,
-             ('AKEH-PAT-' || p.id::text) AS patient_mrn,
+             COALESCE(p.temporary_mrn, 'AKEH-PAT-' || p.id::text) AS patient_mrn,
              p.date_of_birth AS patient_dob,
              p.gender AS patient_gender,
              p.phone AS patient_phone,
              p.blood_type AS patient_blood_type,
              p.allergies AS patient_allergies,
+             pe.encounter_type,
+             (LOWER(COALESCE(pe.encounter_type, '')) = 'emergency' OR LOWER(COALESCE(ro.priority, 'routine')) = 'stat') AS is_emergency,
              d.first_name || ' ' || d.last_name AS doctor_name,
              d.specialization AS doctor_specialization,
              COALESCE(NULLIF(TRIM(COALESCE(tech.first_name,'') || ' ' || COALESCE(tech.last_name,'')), ''), tech.email) AS technician_name,
@@ -193,6 +195,7 @@ router.get('/', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
              inv.status AS invoice_status
       FROM radiology_orders ro
       JOIN patients p ON p.id = ro.patient_id
+      LEFT JOIN patient_encounters pe ON pe.id = ro.encounter_id
       LEFT JOIN doctors d ON d.id = ro.doctor_id
       LEFT JOIN users tech ON tech.id = ro.technician_id
       LEFT JOIN users rad ON rad.id = ro.radiologist_id
@@ -232,12 +235,14 @@ router.get('/:id', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
     const orderRes = await pool.query(`
       SELECT ro.*,
              p.first_name || ' ' || p.last_name AS patient_name,
-             ('AKEH-PAT-' || p.id::text) AS patient_mrn,
+             COALESCE(p.temporary_mrn, 'AKEH-PAT-' || p.id::text) AS patient_mrn,
              p.date_of_birth AS patient_dob,
              p.gender AS patient_gender,
              p.phone AS patient_phone,
              p.blood_type AS patient_blood_type,
              p.allergies AS patient_allergies,
+             pe.encounter_type,
+             (LOWER(COALESCE(pe.encounter_type, '')) = 'emergency' OR LOWER(COALESCE(ro.priority, 'routine')) = 'stat') AS is_emergency,
              p.user_id AS patient_user_id,
              d.first_name || ' ' || d.last_name AS doctor_name,
              d.specialization AS doctor_specialization,
@@ -246,6 +251,7 @@ router.get('/:id', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
              COALESCE(NULLIF(TRIM(COALESCE(ver.first_name,'') || ' ' || COALESCE(ver.last_name,'')), ''), ver.email) AS verifier_name
       FROM radiology_orders ro
       JOIN patients p ON p.id = ro.patient_id
+      LEFT JOIN patient_encounters pe ON pe.id = ro.encounter_id
       LEFT JOIN doctors d ON d.id = ro.doctor_id
       LEFT JOIN users tech ON tech.id = ro.technician_id
       LEFT JOIN users rad ON rad.id = ro.radiologist_id
@@ -334,6 +340,13 @@ router.post('/', authenticate, authorize('doctor', 'admin', 'super_admin'), asyn
 
     const resolvedModality = modality || inferModality(study_type);
     const initialStatus = scheduled_at ? 'scheduled' : 'ordered';
+    let resolvedPriority = priority || 'routine';
+    if (encounter_id && (!priority || String(priority).toLowerCase() === 'routine')) {
+      const encTypeRes = await pool.query(`SELECT encounter_type FROM patient_encounters WHERE id = $1`, [encounter_id]).catch(() => ({ rows: [] }));
+      if (String(encTypeRes.rows?.[0]?.encounter_type || '').toLowerCase() === 'emergency') {
+        resolvedPriority = 'stat';
+      }
+    }
 
     const result = await pool.query(
       `INSERT INTO radiology_orders
@@ -348,7 +361,7 @@ router.post('/', authenticate, authorize('doctor', 'admin', 'super_admin'), asyn
         resolvedModality,
         body_part || null,
         clinical_indication || null,
-        priority || 'routine',
+        resolvedPriority,
         notes || null,
         scheduled_at || null,
         initialStatus
@@ -397,10 +410,10 @@ router.post('/', authenticate, authorize('doctor', 'admin', 'super_admin'), asyn
       notifyRoles({
         roles: ['radiology_technician'],
         patientId: patient_id,
-        type: 'lab_result',
-        title: 'New Radiology Imaging Request',
-        message: `${study_type}${body_part ? ` (${body_part})` : ''} ordered for ${pat.name} — Priority: ${(priority || 'routine').toUpperCase()}.`,
-        metadata: { radiology_order_id: order.id, accession_number: accessionNumber, is_radiology: true },
+        type: ['stat', 'urgent'].includes(String(resolvedPriority).toLowerCase()) ? 'alert' : 'lab_result',
+        title: String(resolvedPriority).toLowerCase() === 'stat' ? 'EMERGENCY / STAT Radiology Request' : 'New Radiology Imaging Request',
+        message: `${study_type}${body_part ? ` (${body_part})` : ''} ordered for ${pat.name} — Priority: ${String(resolvedPriority).toUpperCase()}.`,
+        metadata: { radiology_order_id: order.id, accession_number: accessionNumber, is_radiology: true, priority: resolvedPriority },
         excludeUserId: req.user.id
       }).catch(() => {});
     }).catch(() => {});
