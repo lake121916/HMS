@@ -67,7 +67,7 @@ describe('Priority 3: Doctor Shift Scheduling & Intelligent Patient Assignment',
       sampleDoctor2Id = sampleDoctorId;
     }
 
-    const encRes = await pool.query('SELECT id, patient_id FROM patient_encounters ORDER BY id DESC LIMIT 1');
+    const encRes = await pool.query('SELECT id, patient_id FROM patient_encounters ORDER BY id ASC LIMIT 1');
     if (encRes.rows.length > 0) {
       sampleEncounterId = encRes.rows[0].id;
       samplePatientId = encRes.rows[0].patient_id;

@@ -138,7 +138,8 @@ describe('OPD Coordinator -> Doctor Assignment Notifications', () => {
         queue_token: 'OPD-001'
       })
     );
-    expect(socketService.broadcast).toHaveBeenCalledWith(
+    expect(socketService.emitToUser).toHaveBeenCalledWith(
+      55,
       'patient:assigned',
       expect.objectContaining({
         encounter_id: 701,
@@ -146,5 +147,15 @@ describe('OPD Coordinator -> Doctor Assignment Notifications', () => {
         doctor_user_id: 55
       })
     );
+    expect(socketService.emitToRole).toHaveBeenCalledWith(
+      'opd_coordinator',
+      'patient:assigned',
+      expect.objectContaining({
+        encounter_id: 701,
+        doctor_id: 10,
+        doctor_user_id: 55
+      })
+    );
+    expect(socketService.broadcast).not.toHaveBeenCalled();
   });
 });

@@ -354,8 +354,8 @@ async function dispensePrescription({
 
       const newItem = await client.query(`
         INSERT INTO invoice_items 
-          (invoice_id, patient_id, encounter_id, service_id, description, quantity, unit_price, subtotal, source_type, source_id)
-        VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, 'prescription', $8)
+          (invoice_id, patient_id, encounter_id, service_id, description, quantity, unit_price, source_type, source_id)
+        VALUES ($1, $2, $3, NULL, $4, $5, $6, 'prescription', $7)
         RETURNING *
       `, [
         invoiceId,
@@ -364,7 +364,6 @@ async function dispensePrescription({
         `Prescription: ${rx.medication_name} (Qty: ${qty})`,
         qty,
         unitPrice,
-        subtotal,
         rx.id
       ]);
 
