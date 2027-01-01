@@ -489,7 +489,7 @@ function App() {
               <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="scheduling" /></ProtectedRoute>
             } />
             <Route path="radiology/uploads" element={
-              <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="uploads" /></ProtectedRoute>
+              <Navigate to="/radiology/requests" replace />
             } />
             <Route path="radiology/history" element={
               <ProtectedRoute page="radiology-technician"><RadiologyTechDashboard section="history" /></ProtectedRoute>

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { Search, CreditCard, RefreshCw, FileText, X } from 'lucide-react';
 import { fmt } from '../utils/format';
-import { TablePagination, useClientPagination } from '../components/common/TablePagination';
+import { TablePagination } from '../components/common/TablePagination';
 
 interface Payment {
   id: number;
@@ -34,6 +34,9 @@ const PaymentsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [totalPayments, setTotalPayments] = useState(0);
   const [showRefundModal, setShowRefundModal] = useState(false);
   const [selectedPaymentForRefund, setSelectedPaymentForRefund] = useState<Payment | null>(null);
   const [refundAmount, setRefundAmount] = useState('');
@@ -41,14 +44,27 @@ const PaymentsPage: React.FC = () => {
   const [submittingRefund, setSubmittingRefund] = useState(false);
 
   useEffect(() => {
+    setPage(1);
+  }, [search, methodFilter]);
+
+  useEffect(() => {
     fetchPayments();
-  }, []);
+  }, [page, limit, search, methodFilter]);
 
   const fetchPayments = async () => {
     setLoading(true);
     try {
-      const res = await api.get('/payments?limit=200');
-      setPayments(res.data.data.payments || []);
+      const res = await api.get('/payments', {
+        params: {
+          page,
+          limit,
+          ...(methodFilter ? { method: methodFilter } : {}),
+          ...(search.trim() ? { search: search.trim() } : {})
+        }
+      });
+      const rows = res.data.data.payments || [];
+      setPayments(rows);
+      setTotalPayments(Number(res.data.data.total ?? rows.length));
     } catch (e) {
       console.error('Failed to fetch payments:', e);
     } finally {
@@ -96,21 +112,7 @@ const PaymentsPage: React.FC = () => {
     }
   };
 
-  const filteredPayments = payments.filter((p) => {
-    const matchesMethod = !methodFilter || (p.payment_method || '').toLowerCase() === methodFilter;
-    const q = search.trim().toLowerCase();
-    if (!q) return matchesMethod;
-    return (
-      matchesMethod &&
-      (p.patient_name?.toLowerCase().includes(q) ||
-        String(p.invoice_id).includes(q) ||
-        String(p.id).includes(q) ||
-        (p.receipt_number || '').toLowerCase().includes(q) ||
-        (p.transaction_id || '').toLowerCase().includes(q))
-    );
-  });
-
-  const paymentHistoryPag = useClientPagination(filteredPayments, 10);
+  const filteredPayments = payments;
 
   return (
     <div className="space-y-6">
@@ -207,7 +209,7 @@ const PaymentsPage: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                paymentHistoryPag.paginatedItems.map((p) => (
+                payments.map((p) => (
                   <tr key={p.id} className="hover:bg-primary/[0.03] transition-colors">
                     <td className="px-4 py-3.5 text-sm font-medium text-gray-600 dark:text-gray-300">#{p.id}</td>
                     <td className="px-4 py-3.5 text-sm font-bold text-blue-600 dark:text-blue-400">#{p.invoice_id}</td>
@@ -253,11 +255,11 @@ const PaymentsPage: React.FC = () => {
           </table>
         </div>
         <TablePagination
-          page={paymentHistoryPag.page}
-          limit={paymentHistoryPag.limit}
-          totalItems={paymentHistoryPag.totalItems}
-          onPageChange={paymentHistoryPag.setPage}
-          onLimitChange={paymentHistoryPag.setLimit}
+          page={page}
+          limit={limit}
+          totalItems={totalPayments}
+          onPageChange={setPage}
+          onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
           itemLabel="transactions"
         />
       </div>

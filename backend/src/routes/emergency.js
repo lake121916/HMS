@@ -3,7 +3,8 @@ const router = express.Router();
 const pool = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const socketService = require('../services/socketService');
-const { notifyRoles, resolvePatientSummary } = require('../services/notificationService');
+const { notifyRoles, notifyUsers, resolvePatientSummary } = require('../services/notificationService');
+const { findEmergencyDepartmentAndDoctors } = require('../utils/emergencyRouting');
 const { writeAuditLog } = require('../utils/auditLogger');
 
 const EMERGENCY_ESI_PRIORITIES = ['resuscitation', 'emergency', 'urgent', 'less_urgent', 'non_urgent', 'normal', 'critical'];
@@ -1324,17 +1325,47 @@ router.post(
         }
       } catch (_) {}
 
-      notifyRoles({
-        roles: isCritical ? ['doctor', 'nurse', 'hospital_manager'] : ['doctor'],
-        patientId: enc.patient_id,
-        type: isCritical ? 'alert' : 'system',
-        title: isCritical
-          ? `CRITICAL (${normalizedPriority.toUpperCase()}) Emergency Escalation`
-          : `Emergency Patient Ready for Doctor (${normalizedPriority.replace('_', ' ').toUpperCase()})`,
-        message: `${pat.name} (${encLabel}): ${complaintText}${warningText ? ` — Warning signs: ${warningText}` : ''}.`,
-        metadata: { encounter_id: encounterId, priority: normalizedPriority, stage: 'emergency_doctor' },
-        excludeUserId: req.user.id
-      }).catch(() => {});
+      findEmergencyDepartmentAndDoctors(pool)
+        .then(({ doctorUserIds }) => {
+          const title = isCritical
+            ? `CRITICAL (${normalizedPriority.toUpperCase()}) Emergency Escalation`
+            : `Emergency Patient Ready for Doctor (${normalizedPriority.replace('_', ' ').toUpperCase()})`;
+          const message = `${pat.name} (${encLabel}): ${complaintText}${warningText ? ` — Warning signs: ${warningText}` : ''}.`;
+          const metadata = { encounter_id: encounterId, priority: normalizedPriority, stage: 'emergency_doctor' };
+          if (doctorUserIds.length > 0) {
+            notifyUsers({
+              userIds: doctorUserIds,
+              patientId: enc.patient_id,
+              type: isCritical ? 'alert' : 'system',
+              title,
+              message,
+              metadata,
+              excludeUserId: req.user.id
+            }).catch(() => {});
+          } else {
+            notifyRoles({
+              roles: ['doctor'],
+              patientId: enc.patient_id,
+              type: isCritical ? 'alert' : 'system',
+              title,
+              message,
+              metadata,
+              excludeUserId: req.user.id
+            }).catch(() => {});
+          }
+          if (isCritical) {
+            notifyRoles({
+              roles: ['nurse', 'hospital_manager'],
+              patientId: enc.patient_id,
+              type: 'alert',
+              title,
+              message,
+              metadata,
+              excludeUserId: req.user.id
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
 
       await writeAuditLog({
         req,

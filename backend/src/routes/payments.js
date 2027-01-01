@@ -12,25 +12,83 @@ const {
   handleWebhook
 } = require('../controllers/paymentController');
 
-// GET all payments
+// GET all payments (with real server-side pagination, method & search)
 router.get('/', authenticate, async (req, res) => {
   try {
-    const { limit = 50, offset = 0 } = req.query;
-    const result = await pool.query(
-      `SELECT py.*, 
-        i.total_amount AS invoice_total,
-        p.first_name || ' ' || p.last_name AS patient_name,
-        u.email AS received_by_email
-       FROM payments py
-       JOIN invoices i ON py.invoice_id = i.id
-       JOIN patients p ON i.patient_id = p.id
-       LEFT JOIN users u ON py.received_by = u.id
-       ORDER BY py.payment_date DESC LIMIT $1 OFFSET $2`,
-      [limit, offset]
-    );
+    const rawLimit = parseInt(String(req.query.limit ?? '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+    const rawPage = req.query.page !== undefined ? parseInt(String(req.query.page), 10) : null;
+    const rawOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : 0;
+    const offset = rawPage && Number.isFinite(rawPage) && rawPage > 0
+      ? (rawPage - 1) * limit
+      : (Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0);
+    const page = Math.floor(offset / limit) + 1;
 
-    const countRes = await pool.query('SELECT COUNT(*) FROM payments');
-    res.json({ success: true, data: { payments: result.rows, total: parseInt(countRes.rows[0].count) } });
+    const method = String(req.query.method || '').trim().toLowerCase();
+    const search = String(req.query.search || '').trim();
+
+    const conditions = ['1=1'];
+    const params = [];
+    let idx = 1;
+
+    if (method) {
+      conditions.push(`LOWER(py.payment_method) = $${idx++}::varchar`);
+      params.push(method);
+    }
+    if (search) {
+      const likeTerm = `%${search}%`;
+      conditions.push(`(
+        (p.first_name || ' ' || p.last_name) ILIKE $${idx}::text OR
+        COALESCE(py.receipt_number, '') ILIKE $${idx}::text OR
+        COALESCE(py.transaction_id, '') ILIKE $${idx}::text OR
+        py.invoice_id::text = $${idx + 1}::text OR
+        py.id::text = $${idx + 1}::text
+      )`);
+      params.push(likeTerm, search);
+      idx += 2;
+    }
+
+    const whereSql = conditions.join(' AND ');
+
+    const [result, countRes] = await Promise.all([
+      pool.query(
+        `SELECT py.*, 
+          i.total_amount AS invoice_total,
+          p.first_name || ' ' || p.last_name AS patient_name,
+          u.email AS received_by_email
+         FROM payments py
+         JOIN invoices i ON py.invoice_id = i.id
+         JOIN patients p ON i.patient_id = p.id
+         LEFT JOIN users u ON py.received_by = u.id
+         WHERE ${whereSql}
+         ORDER BY py.payment_date DESC, py.id DESC
+         LIMIT $${idx}::int OFFSET $${idx + 1}::int`,
+        [...params, limit, offset]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM payments py
+         JOIN invoices i ON py.invoice_id = i.id
+         JOIN patients p ON i.patient_id = p.id
+         WHERE ${whereSql}`,
+        params
+      )
+    ]);
+
+    const total = countRes.rows[0]?.total || 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
+    res.json({
+      success: true,
+      data: {
+        payments: result.rows,
+        total,
+        page,
+        limit,
+        offset,
+        totalPages
+      }
+    });
   } catch (error) {
     console.error('Error fetching payments:', error);
     res.status(500).json({ success: false, message: 'Server error' });

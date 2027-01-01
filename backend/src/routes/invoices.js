@@ -3,37 +3,86 @@ const router = express.Router();
 const pool = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 
-// GET all invoices
+// GET all invoices (with real server-side pagination, status, patient_id & search)
 router.get('/', authenticate, async (req, res) => {
   try {
-    const { status, patient_id, limit = 50, offset = 0 } = req.query;
-    let query = `
-      SELECT i.*, 
-        p.first_name || ' ' || p.last_name AS patient_name,
-        p.phone AS patient_phone,
-        COALESCE(SUM(py.amount), 0) AS amount_paid
-      FROM invoices i
-      JOIN patients p ON i.patient_id = p.id
-      LEFT JOIN payments py ON py.invoice_id = i.id
-      WHERE 1=1
-    `;
+    const rawLimit = parseInt(String(req.query.limit ?? '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+    const rawPage = req.query.page !== undefined ? parseInt(String(req.query.page), 10) : null;
+    const rawOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : 0;
+    const offset = rawPage && Number.isFinite(rawPage) && rawPage > 0
+      ? (rawPage - 1) * limit
+      : (Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0);
+    const page = Math.floor(offset / limit) + 1;
+
+    const status = String(req.query.status || '').trim().toLowerCase();
+    const patientId = req.query.patient_id ? parseInt(String(req.query.patient_id), 10) : null;
+    const search = String(req.query.search || '').trim();
+
+    const conditions = ['1=1'];
     const params = [];
     let idx = 1;
 
-    if (status) { query += ` AND i.status = $${idx++}`; params.push(status); }
-    if (patient_id) { query += ` AND i.patient_id = $${idx++}`; params.push(patient_id); }
+    if (status) {
+      conditions.push(`LOWER(i.status) = $${idx++}::varchar`);
+      params.push(status);
+    }
+    if (patientId && Number.isFinite(patientId)) {
+      conditions.push(`i.patient_id = $${idx++}::int`);
+      params.push(patientId);
+    }
+    if (search) {
+      const likeTerm = `%${search}%`;
+      conditions.push(`(
+        (p.first_name || ' ' || p.last_name) ILIKE $${idx}::text OR
+        ('INV-' || LPAD(i.id::text, 5, '0')) ILIKE $${idx}::text OR
+        i.patient_id::text = $${idx + 1}::text OR
+        i.id::text = $${idx + 1}::text
+      )`);
+      params.push(likeTerm, search);
+      idx += 2;
+    }
 
-    query += ` GROUP BY i.id, p.first_name, p.last_name, p.phone ORDER BY i.invoice_date DESC LIMIT $${idx++} OFFSET $${idx++}`;
-    params.push(limit, offset);
+    const whereSql = conditions.join(' AND ');
 
-    const result = await pool.query(query, params);
+    const [result, countRes] = await Promise.all([
+      pool.query(
+        `SELECT i.*, 
+          p.first_name || ' ' || p.last_name AS patient_name,
+          p.phone AS patient_phone,
+          COALESCE(SUM(CASE WHEN py.verification_status != 'REJECTED' THEN py.amount ELSE 0 END), 0) AS amount_paid
+        FROM invoices i
+        JOIN patients p ON i.patient_id = p.id
+        LEFT JOIN payments py ON py.invoice_id = i.id
+        WHERE ${whereSql}
+        GROUP BY i.id, p.first_name, p.last_name, p.phone
+        ORDER BY i.invoice_date DESC, i.id DESC
+        LIMIT $${idx}::int OFFSET $${idx + 1}::int`,
+        [...params, limit, offset]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM invoices i
+         JOIN patients p ON i.patient_id = p.id
+         WHERE ${whereSql}`,
+        params
+      )
+    ]);
 
-    const countRes = await pool.query(
-      `SELECT COUNT(*) FROM invoices i WHERE 1=1${status ? ' AND i.status=$1' : ''}`,
-      status ? [status] : []
-    );
+    const total = countRes.rows[0]?.total || 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
 
-    res.json({ success: true, data: { invoices: result.rows, total: parseInt(countRes.rows[0].count) } });
+    res.json({
+      success: true,
+      data: {
+        invoices: result.rows,
+        total,
+        page,
+        limit,
+        offset,
+        totalPages
+      }
+    });
   } catch (error) {
     console.error('Error fetching invoices:', error);
     res.status(500).json({ success: false, message: 'Server error' });

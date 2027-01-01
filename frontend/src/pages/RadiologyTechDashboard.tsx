@@ -96,7 +96,7 @@ interface RadiologyImageMeta {
   created_at: string;
 }
 
-export type RadiologyTechSection = 'dashboard' | 'requests' | 'worklist' | 'scheduling' | 'uploads' | 'history';
+export type RadiologyTechSection = 'dashboard' | 'requests' | 'worklist' | 'scheduling' | 'history';
 
 const SECTION_META: Record<RadiologyTechSection, { title: string; subtitle: string; defaultTab: string }> = {
   dashboard: {
@@ -118,11 +118,6 @@ const SECTION_META: Record<RadiologyTechSection, { title: string; subtitle: stri
     title: 'Appointments & Scheduling',
     subtitle: 'Schedule imaging examinations when required · Assign imaging room, modality, and time slot',
     defaultTab: 'pending',
-  },
-  uploads: {
-    title: 'Imaging Uploads',
-    subtitle: 'Upload and manage examination images · Attach DICOM, X-Ray, Ultrasound, CT, and MRI scans',
-    defaultTab: 'all',
   },
   history: {
     title: 'Imaging History',

@@ -14,6 +14,7 @@ import {
   GovKpiCard, GovSectionCard, GovHeaderBar, GovErrorBanner, formatUptime,
 } from '../../components/governance/GovernanceDashboardUI';
 import { DynamicPermissionsPanel } from '../../components/governance/DynamicPermissionsPanel';
+import BackupRecoveryPanel from '../../components/admin/BackupRecoveryPanel';
 import { useToast } from '../../contexts/ToastContext';
 
 type SaTab =
@@ -546,55 +547,11 @@ export const SuperAdminDashboardPage: React.FC = () => {
 
       {/* ── BACKUP & RECOVERY ──────────────────────────────────── */}
       {activeTab === 'backup' && (
-        <GovSectionCard
-          title="Backup & Recovery Verification"
-          subtitle="Safe integrity snapshot verification logged to audit_logs. Database credentials and arbitrary SQL execution are strictly disabled."
-          actions={
-            <button
-              type="button"
-              onClick={handleVerifyBackup}
-              disabled={verifyingBackup}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-bold cursor-pointer disabled:opacity-60"
-            >
-              <Database className={`w-3.5 h-3.5 ${verifyingBackup ? 'animate-spin' : ''}`} />
-              {verifyingBackup ? 'Verifying...' : 'Run Integrity Snapshot Verification'}
-            </button>
-          }
-        >
-          <p className="text-xs text-muted-foreground mb-4">
-            {health?.backups?.note || 'Automated point-in-time backups are handled by your managed PostgreSQL provider (Neon). Use verification above to record an audited snapshot check.'}
-          </p>
-
-          {lastBackupSnapshot && (
-            <div className="mb-4 p-4 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/20 text-xs">
-              <div className="font-bold text-emerald-800 dark:text-emerald-300 mb-2">Latest Verification Snapshot ({new Date(lastBackupSnapshot.verifiedAt).toLocaleString()})</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div>Users: <strong>{lastBackupSnapshot.users}</strong></div>
-                <div>Patients: <strong>{lastBackupSnapshot.patients}</strong></div>
-                <div>Encounters: <strong>{lastBackupSnapshot.encounters}</strong></div>
-                <div>Admissions: <strong>{lastBackupSnapshot.admissions}</strong></div>
-                <div>Invoices: <strong>{lastBackupSnapshot.invoices}</strong></div>
-                <div>Payments: <strong>{lastBackupSnapshot.payments}</strong></div>
-                <div>Audit Logs: <strong>{lastBackupSnapshot.audit_logs}</strong></div>
-                <div>DB Size: <strong>{lastBackupSnapshot.database_size}</strong></div>
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2 text-xs">
-            <div className="font-bold">Recorded Backup Audit History</div>
-            {(health?.backups?.recentRecords || []).length === 0 ? (
-              <p className="text-muted-foreground py-3">No backup verification events recorded yet.</p>
-            ) : (
-              health.backups.recentRecords.map((rec: any, i: number) => (
-                <div key={i} className="flex items-center justify-between p-2.5 rounded-lg border border-border">
-                  <span className="font-mono text-[11px]">{rec.action}</span>
-                  <span className="text-muted-foreground">{new Date(rec.timestamp).toLocaleString()}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </GovSectionCard>
+        <BackupRecoveryPanel
+          onQuickIntegrityCheck={handleVerifyBackup}
+          verifyingQuick={verifyingBackup}
+          lastQuickSnapshot={lastBackupSnapshot}
+        />
       )}
 
       {/* ── ALL MODULES ────────────────────────────────────────── */}

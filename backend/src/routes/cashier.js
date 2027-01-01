@@ -140,27 +140,91 @@ router.get('/stats', authenticate, authorize('cashier', 'admin', 'super_admin', 
 
 // ── Invoices ───────────────────────────────────────────────────────────────
 
-// GET cashier unpaid invoices
+// GET cashier unpaid invoices (with real server-side pagination, search & status filter)
 router.get('/invoices/unpaid', authenticate, authorize('cashier', 'admin', 'super_admin', 'receptionist'), async (req, res) => {
   try {
-    const { limit = 50, offset = 0 } = req.query;
-    const result = await pool.query(
-      `SELECT i.*,
-        ('INV-' || LPAD(i.id::text, 5, '0')) AS invoice_number,
-        p.first_name || ' ' || p.last_name AS patient_name,
-        ('PAT-' || p.id::text) AS patient_id,
-        COALESCE(SUM(CASE WHEN py.verification_status != 'REJECTED' THEN py.amount ELSE 0 END), 0) AS amount_paid
-      FROM invoices i
-      JOIN patients p ON i.patient_id = p.id
-      LEFT JOIN payments py ON py.invoice_id = i.id
-      WHERE LOWER(i.status) IN ('unpaid', 'pending', 'partial')
-      GROUP BY i.id, p.first_name, p.last_name, p.id
-      ORDER BY i.created_at DESC
-      LIMIT $1 OFFSET $2`,
-      [limit, offset]
-    );
+    const rawLimit = parseInt(String(req.query.limit ?? '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
 
-    res.json({ success: true, data: { invoices: result.rows } });
+    const rawPage = req.query.page !== undefined ? parseInt(String(req.query.page), 10) : null;
+    const rawOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : 0;
+    const offset = rawPage && Number.isFinite(rawPage) && rawPage > 0
+      ? (rawPage - 1) * limit
+      : (Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0);
+    const page = Math.floor(offset / limit) + 1;
+
+    const search = String(req.query.search || '').trim();
+    const statusParam = String(req.query.status || '').trim().toLowerCase();
+
+    const conditions = [];
+    const params = [];
+    let idx = 1;
+
+    if (statusParam === 'paid') {
+      conditions.push(`LOWER(i.status) = 'paid'`);
+    } else if (statusParam === 'partial') {
+      conditions.push(`LOWER(i.status) = 'partial'`);
+    } else if (statusParam === 'deferred') {
+      conditions.push(`LOWER(i.status) = 'deferred'`);
+    } else if (statusParam === 'unpaid' || statusParam === 'pending') {
+      conditions.push(`LOWER(i.status) IN ('unpaid', 'pending')`);
+    } else {
+      conditions.push(`LOWER(i.status) IN ('unpaid', 'pending', 'partial')`);
+    }
+
+    if (search) {
+      const likeTerm = `%${search}%`;
+      conditions.push(`(
+        (p.first_name || ' ' || p.last_name) ILIKE $${idx}::text OR
+        ('INV-' || LPAD(i.id::text, 5, '0')) ILIKE $${idx}::text OR
+        ('PAT-' || p.id::text) ILIKE $${idx}::text OR
+        i.id::text = $${idx + 1}::text
+      )`);
+      params.push(likeTerm, search);
+      idx += 2;
+    }
+
+    const whereSql = conditions.join(' AND ');
+
+    const [rowsRes, countRes] = await Promise.all([
+      pool.query(
+        `SELECT i.*,
+          ('INV-' || LPAD(i.id::text, 5, '0')) AS invoice_number,
+          p.first_name || ' ' || p.last_name AS patient_name,
+          ('PAT-' || p.id::text) AS patient_id,
+          COALESCE(SUM(CASE WHEN py.verification_status != 'REJECTED' THEN py.amount ELSE 0 END), 0) AS amount_paid
+        FROM invoices i
+        JOIN patients p ON i.patient_id = p.id
+        LEFT JOIN payments py ON py.invoice_id = i.id
+        WHERE ${whereSql}
+        GROUP BY i.id, p.first_name, p.last_name, p.id
+        ORDER BY i.created_at DESC, i.id DESC
+        LIMIT $${idx}::int OFFSET $${idx + 1}::int`,
+        [...params, limit, offset]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM invoices i
+         JOIN patients p ON i.patient_id = p.id
+         WHERE ${whereSql}`,
+        params
+      )
+    ]);
+
+    const total = countRes.rows[0]?.total || 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
+    res.json({
+      success: true,
+      data: {
+        invoices: rowsRes.rows,
+        total,
+        page,
+        limit,
+        offset,
+        totalPages
+      }
+    });
   } catch (error) {
     console.error('Error fetching unpaid invoices:', error);
     res.status(500).json({ success: false, message: 'Server error' });
@@ -514,43 +578,93 @@ router.post('/payments/:id/reject', authenticate, authorize('admin', 'super_admi
 
 // ── Payment History ────────────────────────────────────────────────────────
 
-// GET payment history with verification status & shift ID
+// GET payment history with verification status, shift ID, search & server-side pagination
 router.get('/payments/history', authenticate, authorize('cashier', 'admin', 'super_admin', 'finance_officer'), async (req, res) => {
   try {
-    const { limit = 50, offset = 0, shift_id, verification_status } = req.query;
-    let query = `
-      SELECT py.*, 
-        COALESCE(py.receipt_number, ('RCP-' || LPAD(py.id::text, 6, '0'))) AS receipt_number,
-        ('INV-' || LPAD(i.id::text, 5, '0')) AS invoice_number,
-        p.first_name || ' ' || p.last_name AS patient_name,
-        ('PAT-' || p.id::text) AS patient_id,
-        u.email AS cashier_email,
-        INITCAP(REPLACE(split_part(u.email, '@', 1), '.', ' ')) AS cashier_name,
-        py.payment_date AS payment_date
-      FROM payments py
-      JOIN invoices i ON py.invoice_id = i.id
-      JOIN patients p ON i.patient_id = p.id
-      LEFT JOIN users u ON py.received_by = u.id
-      WHERE 1=1
-    `;
+    const rawLimit = parseInt(String(req.query.limit ?? '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+    const rawPage = req.query.page !== undefined ? parseInt(String(req.query.page), 10) : null;
+    const rawOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : 0;
+    const offset = rawPage && Number.isFinite(rawPage) && rawPage > 0
+      ? (rawPage - 1) * limit
+      : (Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0);
+    const page = Math.floor(offset / limit) + 1;
+
+    const { shift_id, verification_status } = req.query;
+    const search = String(req.query.search || '').trim();
+
+    const conditions = ['1=1'];
     const params = [];
     let idx = 1;
 
     if (shift_id) {
-      query += ` AND py.shift_id = $${idx++}`;
-      params.push(shift_id);
+      conditions.push(`py.shift_id = $${idx++}::int`);
+      params.push(parseInt(String(shift_id), 10));
     }
 
     if (verification_status) {
-      query += ` AND py.verification_status = $${idx++}`;
-      params.push(verification_status);
+      conditions.push(`py.verification_status = $${idx++}::varchar`);
+      params.push(String(verification_status));
     }
 
-    query += ` ORDER BY py.payment_date DESC LIMIT $${idx++} OFFSET $${idx++}`;
-    params.push(limit, offset);
+    if (search) {
+      const likeTerm = `%${search}%`;
+      conditions.push(`(
+        (p.first_name || ' ' || p.last_name) ILIKE $${idx}::text OR
+        COALESCE(py.receipt_number, ('RCP-' || LPAD(py.id::text, 6, '0'))) ILIKE $${idx}::text OR
+        ('INV-' || LPAD(i.id::text, 5, '0')) ILIKE $${idx}::text OR
+        COALESCE(py.provider_reference, '') ILIKE $${idx}::text OR
+        COALESCE(py.transaction_id, '') ILIKE $${idx}::text
+      )`);
+      params.push(likeTerm);
+      idx++;
+    }
 
-    const result = await pool.query(query, params);
-    res.json({ success: true, data: { payments: result.rows } });
+    const whereSql = conditions.join(' AND ');
+
+    const [result, countRes] = await Promise.all([
+      pool.query(
+        `SELECT py.*, 
+          COALESCE(py.receipt_number, ('RCP-' || LPAD(py.id::text, 6, '0'))) AS receipt_number,
+          ('INV-' || LPAD(i.id::text, 5, '0')) AS invoice_number,
+          p.first_name || ' ' || p.last_name AS patient_name,
+          ('PAT-' || p.id::text) AS patient_id,
+          u.email AS cashier_email,
+          INITCAP(REPLACE(split_part(u.email, '@', 1), '.', ' ')) AS cashier_name,
+          py.payment_date AS payment_date
+        FROM payments py
+        JOIN invoices i ON py.invoice_id = i.id
+        JOIN patients p ON i.patient_id = p.id
+        LEFT JOIN users u ON py.received_by = u.id
+        WHERE ${whereSql}
+        ORDER BY py.payment_date DESC, py.id DESC
+        LIMIT $${idx}::int OFFSET $${idx + 1}::int`,
+        [...params, limit, offset]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM payments py
+         JOIN invoices i ON py.invoice_id = i.id
+         JOIN patients p ON i.patient_id = p.id
+         WHERE ${whereSql}`,
+        params
+      )
+    ]);
+
+    const total = countRes.rows[0]?.total || 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
+    res.json({
+      success: true,
+      data: {
+        payments: result.rows,
+        total,
+        page,
+        limit,
+        offset,
+        totalPages
+      }
+    });
   } catch (error) {
     console.error('Error fetching payment history:', error);
     res.status(500).json({ success: false, message: 'Server error' });

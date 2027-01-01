@@ -17,15 +17,30 @@ interface Invoice {
   status: string;
 }
 
+interface ServerPaginationProps {
+  page: number;
+  limit: number;
+  totalItems: number;
+  onPageChange: (page: number) => void;
+  onLimitChange: (limit: number) => void;
+}
+
 interface InvoiceTableProps {
   invoices: Invoice[];
   onView: (invoice: Invoice) => void;
   onPay: (invoice: Invoice) => void;
   loading?: boolean;
+  serverPagination?: ServerPaginationProps;
 }
 
-const InvoiceTable: React.FC<InvoiceTableProps> = ({ invoices, onView, onPay, loading }) => {
-  const invoicesPag = useClientPagination(invoices, 10);
+const InvoiceTable: React.FC<InvoiceTableProps> = ({ invoices, onView, onPay, loading, serverPagination }) => {
+  const clientPag = useClientPagination(invoices, 10);
+  const rowsToRender = serverPagination ? invoices : clientPag.paginatedItems;
+  const activePage = serverPagination ? serverPagination.page : clientPag.page;
+  const activeLimit = serverPagination ? serverPagination.limit : clientPag.limit;
+  const activeTotal = serverPagination ? serverPagination.totalItems : clientPag.totalItems;
+  const handlePageChange = serverPagination ? serverPagination.onPageChange : clientPag.setPage;
+  const handleLimitChange = serverPagination ? serverPagination.onLimitChange : clientPag.setLimit;
 
   if (loading) {
     return (
@@ -59,7 +74,7 @@ const InvoiceTable: React.FC<InvoiceTableProps> = ({ invoices, onView, onPay, lo
             </tr>
           </thead>
           <tbody className="divide-y divide-border text-xs">
-            {invoicesPag.paginatedItems.map((invoice) => {
+            {rowsToRender.map((invoice) => {
               const normalizedStatus = (invoice.status || '').toUpperCase();
               const canPay = normalizedStatus !== 'PAID' && normalizedStatus !== 'CANCELLED';
               return (
@@ -118,11 +133,11 @@ const InvoiceTable: React.FC<InvoiceTableProps> = ({ invoices, onView, onPay, lo
         </table>
       </div>
       <TablePagination
-        page={invoicesPag.page}
-        limit={invoicesPag.limit}
-        totalItems={invoicesPag.totalItems}
-        onPageChange={invoicesPag.setPage}
-        onLimitChange={invoicesPag.setLimit}
+        page={activePage}
+        limit={activeLimit}
+        totalItems={activeTotal}
+        onPageChange={handlePageChange}
+        onLimitChange={handleLimitChange}
         itemLabel="invoices"
       />
     </div>

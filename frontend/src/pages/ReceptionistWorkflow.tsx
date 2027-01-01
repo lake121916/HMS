@@ -19,7 +19,6 @@ import {
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { TablePagination, useClientPagination } from '../components/common/TablePagination';
 import QueueTokenTicket, { QueueTicketData } from '../components/queue/QueueTokenTicket';
-import PatientWristbandModal from '../components/PatientWristbandModal';
 import PatientRegistrationModal from '../components/PatientRegistrationModal';
 import EmergencyRegistrationModal from '../components/EmergencyRegistrationModal';
 import EmergencyCompletionModal from '../components/EmergencyCompletionModal';
@@ -326,7 +325,6 @@ const ReceptionistWorkflow: React.FC = () => {
   const [patientVisitHistory, setPatientVisitHistory] = useState<VisitHistoryEntry[]>([]);
   const [loadingVisitHistory, setLoadingVisitHistory] = useState(false);
   const [printTicket, setPrintTicket] = useState<QueueTicketData | null>(null);
-  const [wristbandPatient, setWristbandPatient] = useState<any | null>(null);
   const [showRegForm, setShowRegForm] = useState(false);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
   const [completionTarget, setCompletionTarget] = useState<Patient | null>(null);
@@ -453,7 +451,7 @@ const ReceptionistWorkflow: React.FC = () => {
 
   const fetchInvoices = async () => {
     try {
-      const res = await api.get('/invoices?status=pending&limit=100');
+      const res = await api.get('/invoices?status=pending&limit=200');
       const list = res.data?.data?.invoices || [];
       setInvoices(Array.isArray(list) ? list : []);
     } catch {
@@ -463,7 +461,7 @@ const ReceptionistWorkflow: React.FC = () => {
 
   const fetchEncounters = async () => {
     try {
-      const res = await api.get('/encounters?limit=100');
+      const res = await api.get('/encounters?limit=200');
       setEncounters(res.data?.data?.encounters || []);
     } catch {
       // ignore
@@ -485,7 +483,7 @@ const ReceptionistWorkflow: React.FC = () => {
   const handleRefreshAll = async () => {
     try {
       const [patRes] = await Promise.all([
-        api.get('/patients?limit=50').catch(() => null),
+        api.get('/patients?limit=200').catch(() => null),
         fetchEncounters(),
         fetchInvoices(),
         fetchIncompleteEmergencyPatients(),
@@ -822,15 +820,6 @@ const ReceptionistWorkflow: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setShowStartVisitModal(true)}
-            className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold shadow-2xs inline-flex items-center gap-2 transition cursor-pointer"
-          >
-            <Search className="w-4 h-4 text-primary" />
-            <span>Start Visit</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setShowRegForm(true)}
             className="h-10 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-bold shadow-sm shadow-primary/20 inline-flex items-center gap-2 transition cursor-pointer"
           >
@@ -1153,18 +1142,6 @@ const ReceptionistWorkflow: React.FC = () => {
                 <option value="name">Patient Name</option>
               </select>
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setVisitSearchQuery('');
-                setShowStartVisitModal(true);
-              }}
-              className="h-9 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold shadow-sm shadow-primary/25 transition active:scale-95 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Start New Visit</span>
-            </button>
           </div>
         </div>
 
@@ -1205,19 +1182,8 @@ const ReceptionistWorkflow: React.FC = () => {
                           : 'No visits found for this filter'}
                     </p>
                     <p className="text-xs text-muted-foreground mt-1">
-                      Start a new visit for a returning or newly registered patient.
+                      Register a new patient or check in an emergency arrival to populate this queue.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVisitSearchQuery(search.trim());
-                        setShowStartVisitModal(true);
-                      }}
-                      className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold shadow-xs cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Start New Visit</span>
-                    </button>
                   </td>
                 </tr>
               ) : (
@@ -1399,24 +1365,6 @@ const ReceptionistWorkflow: React.FC = () => {
                               >
                                 <Printer className="w-3.5 h-3.5 text-slate-500" />
                                 <span>Print Queue Ticket</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenMenuKey(null);
-                                  setWristbandPatient({
-                                    id: enc.patient_id,
-                                    first_name: enc.first_name,
-                                    last_name: enc.last_name,
-                                    created_at: enc.created_at,
-                                    encounterId: enc.id,
-                                  });
-                                }}
-                                className="w-full px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                              >
-                                <Printer className="w-3.5 h-3.5 text-indigo-500" />
-                                <span>Print Wristband</span>
                               </button>
 
                               {hasPending && (
@@ -2166,16 +2114,7 @@ const ReceptionistWorkflow: React.FC = () => {
               </div>
 
               {/* Sticky Modal Footer */}
-              <div className="px-6 py-4 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setWristbandPatient(selectedPatient)}
-                  className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-2xs transition inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Printer className="w-4 h-4 text-primary" />
-                  <span>Print Wristband</span>
-                </button>
-
+              <div className="px-6 py-4 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/90 flex flex-wrap items-center justify-end gap-3 shrink-0">
                 <div className="flex items-center gap-2.5 ml-auto">
                   <button
                     type="button"
@@ -2332,16 +2271,6 @@ const ReceptionistWorkflow: React.FC = () => {
               printOrReprintTicket(printTicket.patient_id, printTicket.encounter_id);
             }
           }}
-        />
-      )}
-
-      {/* Printable Patient Wristband Modal */}
-      {wristbandPatient && (
-        <PatientWristbandModal
-          isOpen={!!wristbandPatient}
-          onClose={() => setWristbandPatient(null)}
-          patient={wristbandPatient}
-          encounterId={wristbandPatient?.encounterId}
         />
       )}
 

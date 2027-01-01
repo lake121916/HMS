@@ -15,7 +15,7 @@ import ReceiptPreview, { ReceiptData, HospitalConfig } from '../components/cashi
 import ShiftManagementModal from '../components/cashier/ShiftManagementModal';
 import ZReportModal, { ZReportData } from '../components/cashier/ZReportModal';
 import FinanceReconciliationTab from '../components/cashier/FinanceReconciliationTab';
-import { TablePagination, useClientPagination } from '../components/common/TablePagination';
+import { TablePagination } from '../components/common/TablePagination';
 
 interface Invoice {
   id: number;
@@ -72,6 +72,12 @@ const CashierDashboard: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [invoicePage, setInvoicePage] = useState(1);
+  const [invoiceLimit, setInvoiceLimit] = useState(25);
+  const [invoiceTotal, setInvoiceTotal] = useState(0);
+  const [paymentPage, setPaymentPage] = useState(1);
+  const [paymentLimit, setPaymentLimit] = useState(25);
+  const [paymentTotal, setPaymentTotal] = useState(0);
 
   // Modals
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -97,8 +103,13 @@ const CashierDashboard: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    setInvoicePage(1);
+    setPaymentPage(1);
+  }, [search, statusFilter]);
+
+  useEffect(() => {
     fetchDashboardData();
-  }, [activeTab, statusFilter]);
+  }, [activeTab, statusFilter, invoicePage, invoiceLimit, paymentPage, paymentLimit, search]);
 
   const fetchHospitalConfig = async () => {
     try {
@@ -126,13 +137,27 @@ const CashierDashboard: React.FC = () => {
         console.log('Stats response:', statsRes.data);
         setStats(statsRes.data.data);
       } else if (activeTab === 'unpaid') {
-        const invoicesRes = await api.get('/cashier/invoices/unpaid');
-        console.log('Invoices response:', invoicesRes.data);
+        const invoicesRes = await api.get('/cashier/invoices/unpaid', {
+          params: {
+            page: invoicePage,
+            limit: invoiceLimit,
+            ...(search.trim() ? { search: search.trim() } : {}),
+            ...(statusFilter ? { status: statusFilter.toLowerCase() } : {})
+          }
+        });
         setInvoices(invoicesRes.data.data.invoices || []);
+        setInvoiceTotal(Number(invoicesRes.data.data.total ?? (invoicesRes.data.data.invoices?.length || 0)));
       } else if (activeTab === 'payments' || activeTab === 'receipts') {
-        const paymentsRes = await api.get('/cashier/payments/history');
-        console.log('Payments response:', paymentsRes.data);
-        setPayments(paymentsRes.data.data.payments || []);
+        const paymentsRes = await api.get('/cashier/payments/history', {
+          params: {
+            page: paymentPage,
+            limit: paymentLimit,
+            ...(search.trim() ? { search: search.trim() } : {})
+          }
+        });
+        const rows = paymentsRes.data.data.payments || [];
+        setPayments(rows);
+        setPaymentTotal(Number(paymentsRes.data.data.total ?? rows.length));
       } else if (activeTab === 'shift') {
         fetchCurrentShift();
       }
@@ -261,21 +286,7 @@ const CashierDashboard: React.FC = () => {
     }
   };
 
-  const filteredInvoices = invoices.filter(inv =>
-    inv.patient_name?.toLowerCase().includes(search.toLowerCase()) ||
-    inv.invoice_number?.toLowerCase().includes(search.toLowerCase()) ||
-    inv.patient_id?.toLowerCase().includes(search.toLowerCase())
-  );
-
-  const filteredPayments = payments.filter(pay =>
-    pay.patient_name?.toLowerCase().includes(search.toLowerCase()) ||
-    pay.receipt_number?.toLowerCase().includes(search.toLowerCase()) ||
-    pay.invoice_number?.toLowerCase().includes(search.toLowerCase()) ||
-    pay.provider_reference?.toLowerCase().includes(search.toLowerCase())
-  );
-
-  const paymentsPag = useClientPagination(filteredPayments, 10);
-  const receiptsPag = useClientPagination(filteredPayments, 10);
+  const filteredPayments = payments;
 
   return (
     <div className="space-y-6">
@@ -365,7 +376,7 @@ const CashierDashboard: React.FC = () => {
       <div className="flex gap-2 border-b border-slate-200 dark:border-navy-800 overflow-x-auto">
         {[
           { id: 'dashboard', label: 'Dashboard Overview', icon: TrendingUp },
-          { id: 'unpaid', label: 'Unpaid Invoices', icon: FileText },
+          { id: 'unpaid', label: 'Invoices', icon: FileText },
           { id: 'payments', label: 'Payment Ledger', icon: Wallet },
           { id: 'receipts', label: 'Thermal Receipts', icon: Printer },
           { id: 'shift', label: 'Shift & Z-Report', icon: Clock },
@@ -402,8 +413,12 @@ const CashierDashboard: React.FC = () => {
               value={stats.paidInvoices}
               icon={CheckCircle2}
               variant="blue"
-              subtitle="Settled receipts"
-              onClick={() => setActiveTab('payments')}
+              subtitle="Settled invoices"
+              onClick={() => {
+                setStatusFilter('PAID');
+                setInvoicePage(1);
+                setActiveTab('unpaid');
+              }}
             />
             <StatisticCard
               title="Unpaid Invoices"
@@ -411,7 +426,11 @@ const CashierDashboard: React.FC = () => {
               icon={FileText}
               variant="blue"
               subtitle="Awaiting payment"
-              onClick={() => setActiveTab('unpaid')}
+              onClick={() => {
+                setStatusFilter('');
+                setInvoicePage(1);
+                setActiveTab('unpaid');
+              }}
             />
             <StatisticCard
               title="Outstanding Balance"
@@ -493,18 +512,29 @@ const CashierDashboard: React.FC = () => {
               onChange={(e) => setStatusFilter(e.target.value)}
               className="px-4 py-2.5 border border-gray-200 dark:border-gray-600 rounded-xl text-sm dark:bg-gray-700 dark:text-white focus:ring-2 focus:ring-emerald-500"
             >
-              <option value="">All Status</option>
-              <option value="UNPAID">Unpaid</option>
+              <option value="">All Unpaid (Pending &amp; Partial)</option>
+              <option value="UNPAID">Pending Only</option>
               <option value="PARTIAL">Partial</option>
-              <option value="PAID">Paid</option>
+              <option value="PAID">Paid Invoices</option>
+              <option value="DEFERRED">Deferred (Emergency)</option>
             </select>
           </div>
 
           <InvoiceTable
-            invoices={filteredInvoices}
+            invoices={invoices}
             onView={handleViewInvoice}
             onPay={handlePayInvoice}
             loading={loading}
+            serverPagination={{
+              page: invoicePage,
+              limit: invoiceLimit,
+              totalItems: invoiceTotal,
+              onPageChange: setInvoicePage,
+              onLimitChange: (newLimit) => {
+                setInvoiceLimit(newLimit);
+                setInvoicePage(1);
+              }
+            }}
           />
         </div>
       )}
@@ -543,7 +573,7 @@ const CashierDashboard: React.FC = () => {
                     <tr><td colSpan={8} className="px-4 py-12 text-center text-gray-400">Loading payment ledger...</td></tr>
                   ) : filteredPayments.length === 0 ? (
                     <tr><td colSpan={8} className="px-4 py-12 text-center text-gray-400">No payment records found</td></tr>
-                  ) : paymentsPag.paginatedItems.map((payment) => (
+                  ) : payments.map((payment) => (
                     <tr key={payment.id} className="hover:bg-primary/[0.03] transition-colors">
                       <td className="px-4 py-3.5 font-mono font-bold text-blue-600 dark:text-blue-400">{payment.receipt_number}</td>
                       <td className="px-4 py-3.5 font-mono text-gray-600 dark:text-gray-400">{payment.invoice_number}</td>
@@ -579,11 +609,11 @@ const CashierDashboard: React.FC = () => {
               </table>
             </div>
             <TablePagination
-              page={paymentsPag.page}
-              limit={paymentsPag.limit}
-              totalItems={paymentsPag.totalItems}
-              onPageChange={paymentsPag.setPage}
-              onLimitChange={paymentsPag.setLimit}
+              page={paymentPage}
+              limit={paymentLimit}
+              totalItems={paymentTotal}
+              onPageChange={setPaymentPage}
+              onLimitChange={(newLimit) => { setPaymentLimit(newLimit); setPaymentPage(1); }}
               itemLabel="payments"
             />
           </div>
@@ -623,7 +653,7 @@ const CashierDashboard: React.FC = () => {
                     <tr><td colSpan={7} className="px-4 py-12 text-center text-gray-400">Loading thermal receipts...</td></tr>
                   ) : filteredPayments.length === 0 ? (
                     <tr><td colSpan={7} className="px-4 py-12 text-center text-gray-400">No receipts found</td></tr>
-                  ) : receiptsPag.paginatedItems.map((payment) => (
+                  ) : payments.map((payment) => (
                     <tr key={payment.id} className="hover:bg-primary/[0.03] transition-colors">
                       <td className="px-4 py-3.5 font-bold text-sm text-blue-600 dark:text-blue-400 font-mono">{payment.receipt_number}</td>
                       <td className="px-4 py-3.5">
@@ -656,11 +686,11 @@ const CashierDashboard: React.FC = () => {
               </table>
             </div>
             <TablePagination
-              page={receiptsPag.page}
-              limit={receiptsPag.limit}
-              totalItems={receiptsPag.totalItems}
-              onPageChange={receiptsPag.setPage}
-              onLimitChange={receiptsPag.setLimit}
+              page={paymentPage}
+              limit={paymentLimit}
+              totalItems={paymentTotal}
+              onPageChange={setPaymentPage}
+              onLimitChange={(newLimit) => { setPaymentLimit(newLimit); setPaymentPage(1); }}
               itemLabel="receipts"
             />
           </div>

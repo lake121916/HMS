@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
-import { Plus, Search, X, Eye, CreditCard, CheckCircle2 } from 'lucide-react';
+import { Search, X, Eye, CreditCard, CheckCircle2 } from 'lucide-react';
 import { useRoleAccess } from '../hooks/useRoleAccess';
 import { fmt } from '../utils/format';
-import { TablePagination, useClientPagination } from '../components/common/TablePagination';
+import { TablePagination } from '../components/common/TablePagination';
 
 interface Invoice {
   id: number;
@@ -41,31 +41,37 @@ const statusColors: Record<string, string> = {
 
 const InvoicesPage: React.FC = () => {
   const { can } = useRoleAccess();
-  const location = useLocation();
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [showModal, setShowModal] = useState(false);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [totalInvoices, setTotalInvoices] = useState(0);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [confirmPayInvoice, setConfirmPayInvoice] = useState<Invoice | null>(null);
   const [confirmingPayment, setConfirmingPayment] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [invoicePayments, setInvoicePayments] = useState<Payment[]>([]);
-  const [formData, setFormData] = useState({
-    patient_id: '', subtotal: '', tax: '0', discount: '0',
-    due_date: '', notes: '', admission_id: ''
-  });
 
-  useEffect(() => { fetchInvoices(); }, [statusFilter]);
+  useEffect(() => { setPage(1); }, [statusFilter, search]);
+  useEffect(() => { fetchInvoices(); }, [statusFilter, search, page, limit]);
 
   const fetchInvoices = async () => {
+    setLoading(true);
     try {
-      const params = statusFilter ? `?status=${statusFilter}` : '';
-      const res = await api.get(`/invoices${params}`);
-      setInvoices(res.data.data.invoices || []);
+      const res = await api.get('/invoices', {
+        params: {
+          page,
+          limit,
+          ...(statusFilter ? { status: statusFilter } : {}),
+          ...(search.trim() ? { search: search.trim() } : {})
+        }
+      });
+      const rows = res.data.data.invoices || [];
+      setInvoices(rows);
+      setTotalInvoices(Number(res.data.data.total ?? rows.length));
     } catch (e) { console.error(e); }
     finally { setLoading(false); }
   };
@@ -81,22 +87,6 @@ const InvoicesPage: React.FC = () => {
 
   const handlePayment = (inv: Invoice) => {
     setConfirmPayInvoice(inv);
-  };
-
-  const handleSubmitInvoice = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await api.post('/invoices', {
-        ...formData,
-        patient_id: parseInt(formData.patient_id),
-        subtotal: parseFloat(formData.subtotal),
-        tax: parseFloat(formData.tax),
-        discount: parseFloat(formData.discount),
-      });
-      setShowModal(false);
-      if (location.pathname.endsWith('/new')) navigate('/invoices');
-      fetchInvoices();
-    } catch (e) { alert('Failed to create invoice'); }
   };
 
   const handleConfirmPay = async () => {
@@ -123,22 +113,7 @@ const InvoicesPage: React.FC = () => {
     }
   };
 
-  React.useEffect(() => {
-    if (location.pathname.endsWith('/new')) {
-      setFormData({ patient_id: searchParams.get('patient') || '', subtotal: '', tax: '0', discount: '0', due_date: '', notes: '', admission_id: '' });
-      setShowModal(true);
-    } else {
-      setShowModal(false);
-    }
-  }, [location.pathname, searchParams]);
-
-  const filtered = invoices.filter(inv =>
-    inv.patient_name?.toLowerCase().includes(search.toLowerCase()) ||
-    String(inv.patient_id).includes(search) ||
-    String(inv.id).includes(search)
-  );
-
-  const invoicesPag = useClientPagination(filtered, 10);
+  const filtered = invoices;
 
   React.useEffect(() => {
     const patientId = searchParams.get('patient_id');
@@ -152,15 +127,6 @@ const InvoicesPage: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white">Invoices</h1>
           <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-gray-600 dark:text-gray-400">Manage billing and invoices</p>
         </div>
-        {can('invoices:create') && (
-          <button onClick={() => {
-              navigate('/invoices/new');
-              setFormData({ patient_id: '', subtotal: '', tax: '0', discount: '0', due_date: '', notes: '', admission_id: '' });
-            }}
-            className="flex items-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-xs sm:text-sm font-semibold self-start sm:self-auto">
-            <Plus className="w-4 h-4 mr-2" /> New Invoice
-          </button>
-        )}
       </div>
 
       {/* Filters */}
@@ -198,7 +164,7 @@ const InvoicesPage: React.FC = () => {
                 <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">Loading...</td></tr>
               ) : filtered.length === 0 ? (
                 <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">No invoices found</td></tr>
-              ) : invoicesPag.paginatedItems.map((inv) => {
+              ) : invoices.map((inv) => {
                 return (
                 <tr key={inv.id} className="hover:bg-primary/[0.03] transition-colors">
                   <td className="px-4 py-3.5 text-sm font-medium text-blue-600 dark:text-blue-400">#{inv.id}</td>
@@ -248,69 +214,14 @@ const InvoicesPage: React.FC = () => {
           </table>
         </div>
         <TablePagination
-          page={invoicesPag.page}
-          limit={invoicesPag.limit}
-          totalItems={invoicesPag.totalItems}
-          onPageChange={invoicesPag.setPage}
-          onLimitChange={invoicesPag.setLimit}
+          page={page}
+          limit={limit}
+          totalItems={totalInvoices}
+          onPageChange={setPage}
+          onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
           itemLabel="invoices"
         />
       </div>
-
-      {/* Create Invoice Modal */}
-      {showModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-3 sm:p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between p-4 sm:p-6 border-b border-gray-200 dark:border-gray-700">
-              <h2 className="text-lg sm:text-xl font-semibold text-gray-900 dark:text-white">New Invoice</h2>
-              <button onClick={() => setShowModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5 sm:w-6 sm:h-6" /></button>
-            </div>
-            <form onSubmit={handleSubmitInvoice} className="p-4 sm:p-6 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Patient ID *</label>
-                <input type="number" required value={formData.patient_id} onChange={e => setFormData({ ...formData, patient_id: e.target.value })}
-                  className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white focus:ring-2 focus:ring-blue-500" placeholder="Enter patient ID" />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Subtotal (ETB) *</label>
-                  <input type="number" step="0.01" required value={formData.subtotal} onChange={e => setFormData({ ...formData, subtotal: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white focus:ring-2 focus:ring-blue-500" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Tax (ETB)</label>
-                  <input type="number" step="0.01" value={formData.tax} onChange={e => setFormData({ ...formData, tax: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white focus:ring-2 focus:ring-blue-500" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Discount (ETB)</label>
-                  <input type="number" step="0.01" value={formData.discount} onChange={e => setFormData({ ...formData, discount: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white focus:ring-2 focus:ring-blue-500" />
-                </div>
-              </div>
-              {formData.subtotal && (
-                <div className="bg-blue-50 dark:bg-blue-900/20 rounded-lg p-3 text-sm text-blue-800 dark:text-blue-300">
-                  Total: {fmt(parseFloat(formData.subtotal || '0') + parseFloat(formData.tax || '0') - parseFloat(formData.discount || '0'))} ETB
-                </div>
-              )}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Due Date</label>
-                <input type="date" value={formData.due_date} onChange={e => setFormData({ ...formData, due_date: e.target.value })}
-                  className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white focus:ring-2 focus:ring-blue-500" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Notes</label>
-                <textarea value={formData.notes} onChange={e => setFormData({ ...formData, notes: e.target.value })} rows={2}
-                  className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white focus:ring-2 focus:ring-blue-500" />
-              </div>
-              <div className="flex justify-end gap-3 pt-2">
-                <button type="button" onClick={() => setShowModal(false)} className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700">Cancel</button>
-                <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Create Invoice</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Invoice Detail Modal */}
       {showDetailModal && selectedInvoice && (

@@ -1,11 +1,12 @@
 import RoleGuard from '../components/RoleGuard';
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import RoleDescriptionsPage from './admin/RoleDescriptionsPage';
 import api from '../services/api';
 import {
   Users, UserPlus, Search, Trash2, X, Shield, ShieldCheck, Eye, EyeOff, Copy, Check,
-  CheckCircle, XCircle, RefreshCw, Building2, Key, Edit,
+  CheckCircle, XCircle, RefreshCw, Building2, Key, Edit, AlertCircle,
   Activity, Server, Database, Lock, Unlock,
   Bell, Send, Smartphone
 } from 'lucide-react';
@@ -19,6 +20,250 @@ const extractApiError = (err: any, fallback: string) =>
   err?.response?.data?.message ||
   err?.response?.data?.errors?.[0]?.message ||
   (err?.request ? 'Server did not respond. Please check your connection and try again.' : fallback);
+
+const extractFieldErrors = (err: any): Record<string, string> => {
+  const list = err?.response?.data?.errors;
+  if (!Array.isArray(list)) return {};
+  const map: Record<string, string> = {};
+  for (const item of list) {
+    if (item?.field && item?.message && !map[item.field]) {
+      map[item.field] = String(item.message);
+    }
+  }
+  return map;
+};
+
+// ── Shared Client-Side Staff Registration Validation (mirrors backend/src/routes/admin.js) ──
+const EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const NAME_REGEX = /^[A-Za-z\u00C0-\u024F\u1200-\u137F][A-Za-z\u00C0-\u024F\u1200-\u137F\s'.-]{1,59}$/;
+const LICENSE_REGEX = /^[A-Za-z0-9][A-Za-z0-9\-/]{2,39}$/;
+const CLINICAL_ROLES = ['doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist'];
+
+const isValidPhone = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^[+\d\s().-]+$/.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  if (/^0[79]\d{8}$/.test(digits)) return true;
+  if (/^251[79]\d{8}$/.test(digits)) return true;
+  return digits.length >= 9 && digits.length <= 15;
+};
+
+const getPasswordChecks = (password: string) => ({
+  minLength: password.length >= 8,
+  upper: /[A-Z]/.test(password),
+  lower: /[a-z]/.test(password),
+  number: /\d/.test(password),
+});
+
+const validatePasswordStrength = (password: string): string | null => {
+  if (!password) return 'Password is required.';
+  if (password.length < 8) return 'Password must be at least 8 characters long.';
+  if (password.length > 128) return 'Password must not exceed 128 characters.';
+  if (!/[A-Z]/.test(password)) return 'Include at least one uppercase letter (A–Z).';
+  if (!/[a-z]/.test(password)) return 'Include at least one lowercase letter (a–z).';
+  if (!/\d/.test(password)) return 'Include at least one number (0–9).';
+  return null;
+};
+
+const validateFullStaffForm = (form: {
+  firstName: string;
+  lastName: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  role: string;
+  phone: string;
+  gender: string;
+  address: string;
+  emergencyContact: string;
+  departmentId: string;
+  qualification: string;
+  licenseNumber: string;
+  specialization: string;
+  experienceYears: string;
+  consultationFee: string;
+}): Record<string, string> => {
+  const errors: Record<string, string> = {};
+  const first = form.firstName.trim();
+  const last = form.lastName.trim();
+  const email = form.email.trim().toLowerCase();
+  const phone = form.phone.trim();
+  const isClinical = CLINICAL_ROLES.includes(form.role);
+  const isDoctor = form.role === 'doctor';
+  const isNurse = form.role === 'nurse';
+
+  if (!first) errors.firstName = 'First name is required.';
+  else if (!NAME_REGEX.test(first)) errors.firstName = 'Enter 2–60 valid letters (no numbers or symbols).';
+
+  if (!last) errors.lastName = 'Last name / Father name is required.';
+  else if (!NAME_REGEX.test(last)) errors.lastName = 'Enter 2–60 valid letters (no numbers or symbols).';
+
+  if (!['male', 'female', 'other'].includes(form.gender)) errors.gender = 'Please select a gender.';
+
+  if (!email) errors.email = 'Hospital login email is required.';
+  else if (email.length > 254 || !EMAIL_REGEX.test(email)) errors.email = 'Enter a valid email (e.g. staff.name@hospital.et).';
+
+  if (!phone) errors.phone = 'Phone number is required.';
+  else if (!isValidPhone(phone)) errors.phone = 'Enter a valid phone (e.g. +251 91 123 4567 or 0911234567).';
+
+  if (form.address.trim().length > 255) errors.address = 'Address must not exceed 255 characters.';
+
+  if (form.emergencyContact.trim() && (form.emergencyContact.trim().length < 3 || form.emergencyContact.trim().length > 200)) {
+    errors.emergencyContact = 'Emergency contact must be 3–200 characters.';
+  }
+
+  if (!form.role) errors.role = 'Please select a system role.';
+
+  if (isClinical && !form.departmentId) {
+    errors.departmentId = 'Department assignment is required for clinical staff.';
+  }
+
+  if (isClinical) {
+    const qual = form.qualification.trim();
+    if (!qual) errors.qualification = 'Qualification is required for clinical staff.';
+    else if (qual.length < 2 || qual.length > 100) errors.qualification = 'Qualification must be 2–100 characters.';
+
+    const lic = form.licenseNumber.trim();
+    if ((isDoctor || isNurse) && !lic) {
+      errors.licenseNumber = `License number is required for ${isDoctor ? 'doctors' : 'nurses'} (or click Auto License).`;
+    } else if (lic && !LICENSE_REGEX.test(lic)) {
+      errors.licenseNumber = 'License must be 3–40 letters, digits, hyphens, or slashes.';
+    }
+
+    const expStr = form.experienceYears.trim();
+    if (expStr !== '') {
+      if (!/^\d+$/.test(expStr)) errors.experienceYears = 'Experience must be a whole number.';
+      else {
+        const exp = parseInt(expStr, 10);
+        if (exp < 0 || exp > 70) errors.experienceYears = 'Experience must be between 0 and 70 years.';
+      }
+    }
+  }
+
+  if (isDoctor) {
+    const spec = form.specialization.trim();
+    if (!spec) errors.specialization = 'Medical specialization is required for doctors.';
+    else if (spec.length < 2 || spec.length > 100) errors.specialization = 'Specialization must be 2–100 characters.';
+
+    const feeStr = form.consultationFee.trim();
+    if (feeStr === '') errors.consultationFee = 'Consultation fee is required for doctors.';
+    else {
+      const fee = Number(feeStr);
+      if (!Number.isFinite(fee) || fee < 0 || fee > 100000) {
+        errors.consultationFee = 'Fee must be between 0 and 100,000 ETB.';
+      }
+    }
+  }
+
+  const pwErr = validatePasswordStrength(form.password);
+  if (pwErr) errors.password = pwErr;
+
+  if (!form.confirmPassword) errors.confirmPassword = 'Please confirm the password.';
+  else if (form.password !== form.confirmPassword) errors.confirmPassword = 'Passwords do not match.';
+
+  return errors;
+};
+
+const validateEditStaffForm = (form: {
+  firstName: string;
+  lastName: string;
+  email: string;
+  password: string;
+  role: string;
+  phone: string;
+  address: string;
+  emergencyContact: string;
+  specialization: string;
+  qualification: string;
+  licenseNumber: string;
+  consultationFee: string;
+}, isEditing: boolean): Record<string, string> => {
+  const errors: Record<string, string> = {};
+  const first = form.firstName.trim();
+  const last = form.lastName.trim();
+  const email = form.email.trim().toLowerCase();
+  const phone = form.phone.trim();
+
+  if (!first) errors.firstName = 'First name is required.';
+  else if (!NAME_REGEX.test(first)) errors.firstName = 'Enter 2–60 valid letters.';
+
+  if (!last) errors.lastName = 'Last name is required.';
+  else if (!NAME_REGEX.test(last)) errors.lastName = 'Enter 2–60 valid letters.';
+
+  if (!isEditing) {
+    if (!email) errors.email = 'Email address is required.';
+    else if (!EMAIL_REGEX.test(email)) errors.email = 'Enter a valid email address.';
+    const pwErr = validatePasswordStrength(form.password);
+    if (pwErr) errors.password = pwErr;
+  } else if (form.password) {
+    const pwErr = validatePasswordStrength(form.password);
+    if (pwErr) errors.password = pwErr;
+  }
+
+  if (phone && !isValidPhone(phone)) {
+    errors.phone = 'Enter a valid phone number (e.g. +251 91 123 4567).';
+  }
+  if (form.address.trim().length > 255) errors.address = 'Address must not exceed 255 characters.';
+  if (form.emergencyContact.trim() && (form.emergencyContact.trim().length < 3 || form.emergencyContact.trim().length > 200)) {
+    errors.emergencyContact = 'Emergency contact must be 3–200 characters.';
+  }
+  if (!form.role) errors.role = 'Role is required.';
+
+  if (form.role === 'doctor') {
+    if (form.licenseNumber.trim() && !LICENSE_REGEX.test(form.licenseNumber.trim())) {
+      errors.licenseNumber = 'License must be 3–40 letters, digits, hyphens, or slashes.';
+    }
+    if (form.consultationFee.trim() !== '') {
+      const fee = Number(form.consultationFee);
+      if (!Number.isFinite(fee) || fee < 0 || fee > 100000) {
+        errors.consultationFee = 'Fee must be between 0 and 100,000 ETB.';
+      }
+    }
+    if (form.specialization.trim() && form.specialization.trim().length < 2) {
+      errors.specialization = 'Specialization must be at least 2 characters.';
+    }
+    if (form.qualification.trim() && form.qualification.trim().length < 2) {
+      errors.qualification = 'Qualification must be at least 2 characters.';
+    }
+  }
+  return errors;
+};
+
+const FieldError: React.FC<{ message?: string }> = ({ message }) =>
+  message ? (
+    <p role="alert" className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400">
+      <AlertCircle className="w-3 h-3 shrink-0" />
+      <span>{message}</span>
+    </p>
+  ) : null;
+
+const PasswordStrengthChecklist: React.FC<{ password: string }> = ({ password }) => {
+  if (!password) return null;
+  const checks = getPasswordChecks(password);
+  const items = [
+    { ok: checks.minLength, label: '8+ chars' },
+    { ok: checks.upper, label: 'Uppercase (A–Z)' },
+    { ok: checks.lower, label: 'Lowercase (a–z)' },
+    { ok: checks.number, label: 'Number (0–9)' },
+  ];
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {items.map((item) => (
+        <span
+          key={item.label}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+            item.ok
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+              : 'bg-muted text-muted-foreground border-border'
+          }`}
+        >
+          {item.ok ? <Check className="w-2.5 h-2.5" /> : <span className="w-1.5 h-1.5 rounded-full bg-current opacity-50" />}
+          {item.label}
+        </span>
+      ))}
+    </div>
+  );
+};
 
 interface User {
   id: number;
@@ -178,8 +423,15 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
   const [showResetModal, setShowResetModal] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [telegramError, setTelegramError] = useState('');
 
-  
+  // Field-level validation states
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [editFieldErrors, setEditFieldErrors] = useState<Record<string, string>>({});
+
   const [selectedAuditLog, setSelectedAuditLog] = useState<AuditLog | null>(null);
 
     // Full Requirement User Form State
@@ -188,6 +440,7 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
     lastName: '',
     email: '',
     password: '',
+    confirmPassword: '',
     role: 'doctor',
     phone: '',
     gender: 'male',
@@ -206,20 +459,56 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
   const [createdUserCreds, setCreatedUserCreds] = useState<{ email: string; pass: string; role: string; name: string } | null>(null);
   const [submittingUser, setSubmittingUser] = useState(false);
 
+  const clearFieldError = (field: string) => {
+    setFieldErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const clearEditFieldError = (field: string) => {
+    setEditFieldErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const focusFirstErrorField = (errors: Record<string, string>) => {
+    const firstKey = Object.keys(errors)[0];
+    if (!firstKey) return;
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(`[data-field="${firstKey}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+    });
+  };
+
   const generateStrongPassword = () => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
     const randPart = Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-    const genPass = `Enat@${randPart}`;
-    setFullUserForm(prev => ({ ...prev, password: genPass }));
+    const genPass = `Enat@9${randPart}`;
+    setFullUserForm(prev => ({ ...prev, password: genPass, confirmPassword: genPass }));
+    clearFieldError('password');
+    clearFieldError('confirmPassword');
   };
 
   const generateLicenseNumber = (role: string) => {
     const prefix = role === 'doctor' ? 'DOC' :
                    role === 'nurse' ? 'NUR' :
                    role === 'pharmacist' ? 'PHM' :
-                   role === 'lab_technician' ? 'LAB' : 'STF';
+                   role === 'lab_technician' ? 'LAB' :
+                   role === 'radiology_technician' ? 'RAD' :
+                   role === 'opd_coordinator' ? 'OPD' :
+                   role === 'hospital_manager' ? 'DIR' : 'STF';
     const genLic = `ETH-${prefix}-${Date.now().toString().slice(-5)}`;
     setFullUserForm(prev => ({ ...prev, licenseNumber: genLic }));
+    clearFieldError('licenseNumber');
   };
 
   const handleCreateFullUser = async (e: React.FormEvent) => {
@@ -227,34 +516,21 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
     setFormError('');
     setSuccessMsg('');
 
+    const errors = validateFullStaffForm(fullUserForm);
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      const count = Object.keys(errors).length;
+      const msg = `Please fix ${count} validation ${count === 1 ? 'error' : 'errors'} highlighted below before submitting.`;
+      setFormError(msg);
+      showToast('error', Object.values(errors)[0]);
+      focusFirstErrorField(errors);
+      return;
+    }
+
     const cleanFirst = fullUserForm.firstName.trim();
     const cleanLast = fullUserForm.lastName.trim();
     const cleanEmail = fullUserForm.email.trim().toLowerCase();
-
-    if (!cleanFirst || !cleanLast) {
-      const msg = 'First name and last name are required to register a user account.';
-      setFormError(msg);
-      showToast('error', msg);
-      return;
-    }
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      const msg = 'Please enter a valid hospital login email address.';
-      setFormError(msg);
-      showToast('error', msg);
-      return;
-    }
-    if (!fullUserForm.password || fullUserForm.password.length < 6) {
-      const msg = 'Password must be at least 6 characters long.';
-      setFormError(msg);
-      showToast('error', msg);
-      return;
-    }
-    if (!fullUserForm.role) {
-      const msg = 'Please assign a role before provisioning the account.';
-      setFormError(msg);
-      showToast('error', msg);
-      return;
-    }
+    const isClinical = CLINICAL_ROLES.includes(fullUserForm.role);
 
     setSubmittingUser(true);
     try {
@@ -265,16 +541,20 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
         is_active: fullUserForm.isActive,
         firstName: cleanFirst,
         lastName: cleanLast,
-        phone: fullUserForm.phone || undefined,
+        phone: fullUserForm.phone.trim(),
         gender: fullUserForm.gender,
-        address: fullUserForm.address || undefined,
-        emergencyContact: fullUserForm.emergencyContact || undefined,
-        departmentId: fullUserForm.departmentId ? parseInt(fullUserForm.departmentId) : undefined,
-        specialization: fullUserForm.specialization || undefined,
-        qualification: fullUserForm.qualification || undefined,
-        licenseNumber: fullUserForm.licenseNumber || undefined,
-        experienceYears: fullUserForm.experienceYears ? parseInt(fullUserForm.experienceYears) : undefined,
-        consultationFee: fullUserForm.consultationFee ? parseFloat(fullUserForm.consultationFee) : undefined,
+        address: fullUserForm.address.trim() || undefined,
+        emergencyContact: fullUserForm.emergencyContact.trim() || undefined,
+        departmentId: fullUserForm.departmentId ? parseInt(fullUserForm.departmentId, 10) : undefined,
+        ...(isClinical && {
+          qualification: fullUserForm.qualification.trim() || undefined,
+          licenseNumber: fullUserForm.licenseNumber.trim() || undefined,
+          experienceYears: fullUserForm.experienceYears.trim() !== '' ? parseInt(fullUserForm.experienceYears, 10) : undefined,
+        }),
+        ...(fullUserForm.role === 'doctor' && {
+          specialization: fullUserForm.specialization.trim() || undefined,
+          consultationFee: fullUserForm.consultationFee.trim() !== '' ? parseFloat(fullUserForm.consultationFee) : undefined,
+        }),
       };
 
       await api.post('/admin/users', payload);
@@ -288,11 +568,13 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
         name: `${cleanFirst} ${cleanLast}`
       });
 
+      setFieldErrors({});
       setFullUserForm({
         firstName: '',
         lastName: '',
         email: '',
         password: '',
+        confirmPassword: '',
         role: 'doctor',
         phone: '',
         gender: 'male',
@@ -309,6 +591,11 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
 
       fetchAll();
     } catch (err: any) {
+      const apiFieldErrs = extractFieldErrors(err);
+      if (Object.keys(apiFieldErrs).length > 0) {
+        setFieldErrors(apiFieldErrs);
+        focusFirstErrorField(apiFieldErrs);
+      }
       const errMessage = extractApiError(err, 'Failed to create user account. Please verify all requirements.');
       setFormError(errMessage);
       showToast('error', errMessage);
@@ -364,8 +651,14 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
 
   const handleGenerateTelegramCode = async (e: React.FormEvent) => {
     e.preventDefault();
+    setTelegramError('');
+    const parsedId = parseInt(telegramPatientId, 10);
+    if (!telegramPatientId.trim() || !/^\d+$/.test(telegramPatientId.trim()) || parsedId <= 0) {
+      setTelegramError('Please enter a valid positive numeric Patient ID.');
+      return;
+    }
     try {
-      const res = await api.post('/notifications/telegram/start', { patient_id: parseInt(telegramPatientId) });
+      const res = await api.post('/notifications/telegram/start', { patient_id: parsedId });
       if (res.data?.success) {
         setGeneratedTgCode({
           code: res.data.data.verification_code,
@@ -374,7 +667,9 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
         showSuccess('Telegram verification code generated successfully!');
       }
     } catch (e: any) {
-      showToast('error', extractApiError(e, 'Failed to generate Telegram code'));
+      const msg = extractApiError(e, 'Failed to generate Telegram code');
+      setTelegramError(msg);
+      showToast('error', msg);
     }
   };
 
@@ -461,14 +756,10 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
   const handleUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    if (!editingUser && (!userForm.email.trim().includes('@') || userForm.password.length < 6)) {
-      const msg = 'Valid email and password (min 6 characters) are required.';
-      setFormError(msg);
-      showToast('error', msg);
-      return;
-    }
-    if (editingUser && (!userForm.firstName.trim() || !userForm.lastName.trim())) {
-      const msg = 'First name and last name are required.';
+    const errs = validateEditStaffForm(userForm, Boolean(editingUser));
+    setEditFieldErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      const msg = Object.values(errs)[0];
       setFormError(msg);
       showToast('error', msg);
       return;
@@ -491,7 +782,7 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
             specialization: userForm.specialization.trim() || null,
             qualification: userForm.qualification.trim() || null,
             licenseNumber: userForm.licenseNumber.trim() || null,
-            consultationFee: userForm.consultationFee ? parseFloat(userForm.consultationFee) : null,
+            consultationFee: userForm.consultationFee.trim() !== '' ? parseFloat(userForm.consultationFee) : null,
           }),
           ...(userForm.password && { password: userForm.password })
         });
@@ -509,12 +800,21 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
 
         showSuccess(`Staff profile for ${cleanFirst} ${cleanLast} updated successfully.`);
       } else {
-        await api.post('/admin/users', userForm);
+        await api.post('/admin/users', {
+          ...userForm,
+          email: userForm.email.trim().toLowerCase(),
+          firstName: userForm.firstName.trim(),
+          lastName: userForm.lastName.trim(),
+          phone: userForm.phone.trim() || undefined,
+        });
         showSuccess(`Staff account ${userForm.email} created successfully.`);
       }
+      setEditFieldErrors({});
       setShowUserModal(false);
       fetchAll();
     } catch (err: any) {
+      const apiErrs = extractFieldErrors(err);
+      if (Object.keys(apiErrs).length > 0) setEditFieldErrors(apiErrs);
       const msg = extractApiError(err, 'Failed to save staff account.');
       setFormError(msg);
       showToast('error', msg);
@@ -524,13 +824,27 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedUser) return;
+    setResetError('');
+    const pwErr = validatePasswordStrength(newPassword);
+    if (pwErr) {
+      setResetError(pwErr);
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setResetError('Passwords do not match.');
+      return;
+    }
     try {
       await api.put(`/admin/users/${selectedUser.id}/reset-password`, { newPassword });
       setShowResetModal(false);
       setNewPassword('');
+      setConfirmNewPassword('');
+      setResetError('');
       showSuccess(`Password for ${selectedUser.email} reset successfully.`);
     } catch (e: any) {
-      showToast('error', extractApiError(e, 'Failed to reset password'));
+      const msg = extractApiError(e, 'Failed to reset password');
+      setResetError(msg);
+      showToast('error', msg);
     }
   };
 
@@ -824,7 +1138,14 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                               <Edit className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => { setSelectedUser(u); setNewPassword(''); setShowResetModal(true); }}
+                              onClick={() => {
+                                setSelectedUser(u);
+                                setNewPassword('');
+                                setConfirmNewPassword('');
+                                setShowResetPassword(false);
+                                setResetError('');
+                                setShowResetModal(true);
+                              }}
                               title="Reset Password"
                               className="p-1.5 rounded-lg text-primary hover:bg-primary/10 transition-colors cursor-pointer"
                             >
@@ -930,23 +1251,47 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               <div className="space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 text-xs flex items-center justify-center font-bold">1</span>
-                  Personal & Identity Information
+                  Personal &amp; Identity Information
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">First Name *</label>
-                    <input required value={fullUserForm.firstName} onChange={e => setFullUserForm({ ...fullUserForm, firstName: e.target.value })} className={inputClass} placeholder="e.g. Abebe" />
+                    <input
+                      data-field="firstName"
+                      required
+                      value={fullUserForm.firstName}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, firstName: e.target.value }); clearFieldError('firstName'); }}
+                      className={`${inputClass} ${fieldErrors.firstName ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. Abebe"
+                    />
+                    <FieldError message={fieldErrors.firstName} />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Last Name / Father Name *</label>
-                    <input required value={fullUserForm.lastName} onChange={e => setFullUserForm({ ...fullUserForm, lastName: e.target.value })} className={inputClass} placeholder="e.g. Bikila" />
+                    <input
+                      data-field="lastName"
+                      required
+                      value={fullUserForm.lastName}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, lastName: e.target.value }); clearFieldError('lastName'); }}
+                      className={`${inputClass} ${fieldErrors.lastName ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. Bikila"
+                    />
+                    <FieldError message={fieldErrors.lastName} />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Gender *</label>
-                    <select required value={fullUserForm.gender} onChange={e => setFullUserForm({ ...fullUserForm, gender: e.target.value })} className={inputClass}>
+                    <select
+                      data-field="gender"
+                      required
+                      value={fullUserForm.gender}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, gender: e.target.value }); clearFieldError('gender'); }}
+                      className={`${inputClass} ${fieldErrors.gender ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                    >
                       <option value="male">Male</option>
                       <option value="female">Female</option>
+                      <option value="other">Other</option>
                     </select>
+                    <FieldError message={fieldErrors.gender} />
                   </div>
                 </div>
               </div>
@@ -955,24 +1300,56 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               <div className="space-y-3 pt-4 border-t border-gray-100 dark:border-gray-700/60">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 text-xs flex items-center justify-center font-bold">2</span>
-                  Contact & Residential Details
+                  Contact &amp; Residential Details
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Hospital Login Email *</label>
-                    <input type="email" required value={fullUserForm.email} onChange={e => setFullUserForm({ ...fullUserForm, email: e.target.value })} className={inputClass} placeholder="staff.name@hospital.et" />
+                    <input
+                      data-field="email"
+                      type="email"
+                      required
+                      value={fullUserForm.email}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, email: e.target.value }); clearFieldError('email'); }}
+                      className={`${inputClass} ${fieldErrors.email ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="staff.name@hospital.et"
+                    />
+                    <FieldError message={fieldErrors.email} />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Phone Number *</label>
-                    <input required value={fullUserForm.phone} onChange={e => setFullUserForm({ ...fullUserForm, phone: e.target.value })} className={inputClass} placeholder="+251 91 123 4567" />
+                    <input
+                      data-field="phone"
+                      type="tel"
+                      required
+                      value={fullUserForm.phone}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, phone: e.target.value }); clearFieldError('phone'); }}
+                      className={`${inputClass} ${fieldErrors.phone ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="+251 91 123 4567"
+                    />
+                    <FieldError message={fieldErrors.phone} />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Residential Address / Kebele</label>
-                    <input value={fullUserForm.address} onChange={e => setFullUserForm({ ...fullUserForm, address: e.target.value })} className={inputClass} placeholder="e.g. Alem Ketema, Woreda 01" />
+                    <input
+                      data-field="address"
+                      value={fullUserForm.address}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, address: e.target.value }); clearFieldError('address'); }}
+                      className={`${inputClass} ${fieldErrors.address ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. Alem Ketema, Woreda 01"
+                    />
+                    <FieldError message={fieldErrors.address} />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Emergency Contact Person & Phone</label>
-                    <input value={fullUserForm.emergencyContact} onChange={e => setFullUserForm({ ...fullUserForm, emergencyContact: e.target.value })} className={inputClass} placeholder="e.g. Aster Tadesse (+251 92 111 2222)" />
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Emergency Contact Person &amp; Phone</label>
+                    <input
+                      data-field="emergencyContact"
+                      value={fullUserForm.emergencyContact}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, emergencyContact: e.target.value }); clearFieldError('emergencyContact'); }}
+                      className={`${inputClass} ${fieldErrors.emergencyContact ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. Aster Tadesse (+251 92 111 2222)"
+                    />
+                    <FieldError message={fieldErrors.emergencyContact} />
                   </div>
                 </div>
               </div>
@@ -981,60 +1358,138 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               <div className="space-y-3 pt-4 border-t border-gray-100 dark:border-gray-700/60">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 text-xs flex items-center justify-center font-bold">3</span>
-                  Role & Department Assignment
+                  Role &amp; Department Assignment
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">System Role *</label>
-                    <select required value={fullUserForm.role} onChange={e => setFullUserForm({ ...fullUserForm, role: e.target.value })} className={inputClass}>
+                    <select
+                      data-field="role"
+                      required
+                      value={fullUserForm.role}
+                      onChange={e => {
+                        const nextRole = e.target.value;
+                        setFullUserForm({ ...fullUserForm, role: nextRole });
+                        setFieldErrors(prev => {
+                          const next = { ...prev };
+                          delete next.role;
+                          if (!CLINICAL_ROLES.includes(nextRole)) {
+                            delete next.departmentId;
+                            delete next.qualification;
+                            delete next.licenseNumber;
+                            delete next.experienceYears;
+                          }
+                          if (nextRole !== 'doctor') {
+                            delete next.specialization;
+                            delete next.consultationFee;
+                          }
+                          return next;
+                        });
+                      }}
+                      className={`${inputClass} ${fieldErrors.role ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                    >
                       {STAFF_ROLES.map(r => (
                         <option key={r} value={r}>{formatRoleLabel(r)} ({r})</option>
                       ))}
                     </select>
+                    <FieldError message={fieldErrors.role} />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Hospital Department *</label>
-                    <select value={fullUserForm.departmentId} onChange={e => setFullUserForm({ ...fullUserForm, departmentId: e.target.value })} className={inputClass}>
-                      <option value="">-- General / Administrative --</option>
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                      Hospital Department {CLINICAL_ROLES.includes(fullUserForm.role) ? '*' : '(Optional)'}
+                    </label>
+                    <select
+                      data-field="departmentId"
+                      value={fullUserForm.departmentId}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, departmentId: e.target.value }); clearFieldError('departmentId'); }}
+                      className={`${inputClass} ${fieldErrors.departmentId ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                    >
+                      <option value="">-- {CLINICAL_ROLES.includes(fullUserForm.role) ? 'Select Department' : 'General / Administrative'} --</option>
                       {departments.map(d => (
                         <option key={d.id} value={d.id}>{d.name}</option>
                       ))}
                     </select>
+                    <FieldError message={fieldErrors.departmentId} />
                   </div>
                 </div>
               </div>
 
               {/* Section 4: Clinical Credentials (only shown for clinical roles) */}
-              {['doctor', 'nurse', 'lab_technician', 'radiology_technician', 'pharmacist'].includes(fullUserForm.role) && (
+              {CLINICAL_ROLES.includes(fullUserForm.role) && (
               <div className="space-y-3 pt-4 border-t border-gray-100 dark:border-gray-700/60">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 text-xs flex items-center justify-center font-bold">4</span>
-                  Clinical Credentials & Licensing
+                  Clinical Credentials &amp; Licensing
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Qualification</label>
-                    <input value={fullUserForm.qualification} onChange={e => setFullUserForm({ ...fullUserForm, qualification: e.target.value })} className={inputClass} placeholder="e.g. MD, MSc, BSc" />
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Qualification *</label>
+                    <input
+                      data-field="qualification"
+                      value={fullUserForm.qualification}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, qualification: e.target.value }); clearFieldError('qualification'); }}
+                      className={`${inputClass} ${fieldErrors.qualification ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. MD, MSc, BSc"
+                    />
+                    <FieldError message={fieldErrors.qualification} />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">License Number</label>
-                    <input value={fullUserForm.licenseNumber} onChange={e => setFullUserForm({ ...fullUserForm, licenseNumber: e.target.value })} className={inputClass} placeholder="e.g. ETH-DOC-12345" />
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                      License Number {(fullUserForm.role === 'doctor' || fullUserForm.role === 'nurse') ? '*' : ''}
+                    </label>
+                    <input
+                      data-field="licenseNumber"
+                      value={fullUserForm.licenseNumber}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, licenseNumber: e.target.value }); clearFieldError('licenseNumber'); }}
+                      className={`${inputClass} ${fieldErrors.licenseNumber ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. ETH-DOC-12345"
+                    />
+                    <FieldError message={fieldErrors.licenseNumber} />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Experience (Years)</label>
-                    <input type="number" min="0" value={fullUserForm.experienceYears} onChange={e => setFullUserForm({ ...fullUserForm, experienceYears: e.target.value })} className={inputClass} placeholder="e.g. 3" />
+                    <input
+                      data-field="experienceYears"
+                      type="number"
+                      min="0"
+                      max="70"
+                      step="1"
+                      value={fullUserForm.experienceYears}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, experienceYears: e.target.value }); clearFieldError('experienceYears'); }}
+                      className={`${inputClass} ${fieldErrors.experienceYears ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. 3"
+                    />
+                    <FieldError message={fieldErrors.experienceYears} />
                   </div>
                 </div>
 
                 {fullUserForm.role === 'doctor' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Medical Specialization</label>
-                    <input value={fullUserForm.specialization} onChange={e => setFullUserForm({ ...fullUserForm, specialization: e.target.value })} className={inputClass} placeholder="e.g. Pediatrics, Surgery" />
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Medical Specialization *</label>
+                    <input
+                      data-field="specialization"
+                      value={fullUserForm.specialization}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, specialization: e.target.value }); clearFieldError('specialization'); }}
+                      className={`${inputClass} ${fieldErrors.specialization ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="e.g. Pediatrics, Surgery"
+                    />
+                    <FieldError message={fieldErrors.specialization} />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Consultation Fee (ETB)</label>
-                    <input type="number" step="10" min="0" value={fullUserForm.consultationFee} onChange={e => setFullUserForm({ ...fullUserForm, consultationFee: e.target.value })} className={inputClass} placeholder="250" />
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Consultation Fee (ETB) *</label>
+                    <input
+                      data-field="consultationFee"
+                      type="number"
+                      step="10"
+                      min="0"
+                      max="100000"
+                      value={fullUserForm.consultationFee}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, consultationFee: e.target.value }); clearFieldError('consultationFee'); }}
+                      className={`${inputClass} ${fieldErrors.consultationFee ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="250"
+                    />
+                    <FieldError message={fieldErrors.consultationFee} />
                   </div>
                 </div>
                 )}
@@ -1045,53 +1500,70 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               <div className="space-y-3 pt-4 border-t border-gray-100 dark:border-gray-700/60">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 text-xs flex items-center justify-center font-bold">5</span>
-                  Security Credentials & Account Status
+                  Security Credentials &amp; Account Status
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Temporary Initial Password *</label>
                     <div className="relative">
                       <input
+                        data-field="password"
                         type={showFormPassword ? 'text' : 'password'}
                         required
-                        minLength={6}
+                        minLength={8}
                         value={fullUserForm.password}
-                        onChange={e => setFullUserForm({ ...fullUserForm, password: e.target.value })}
-                        className={`${inputClass} pr-10`}
-                        placeholder="Min. 6 characters"
+                        onChange={e => { setFullUserForm({ ...fullUserForm, password: e.target.value }); clearFieldError('password'); }}
+                        className={`${inputClass} pr-10 ${fieldErrors.password ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                        placeholder="Min. 8 chars (A–Z, a–z, 0–9)"
                       />
                       <button
                         type="button"
                         onClick={() => setShowFormPassword(!showFormPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
                       >
                         {showFormPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
+                    <PasswordStrengthChecklist password={fullUserForm.password} />
+                    <FieldError message={fieldErrors.password} />
                   </div>
 
-                  <div className="flex flex-col justify-end pb-1.5">
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={fullUserForm.isActive}
-                        onChange={e => setFullUserForm({ ...fullUserForm, isActive: e.target.checked })}
-                        className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                      />
-                      <span className="text-xs font-bold text-gray-700 dark:text-gray-300">
-                        Account Active Immediately
-                      </span>
-                    </label>
-                    <p className="text-[11px] text-gray-400 mt-1">
-                      User will be required to change this temporary password upon first login.
-                    </p>
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Confirm Password *</label>
+                    <input
+                      data-field="confirmPassword"
+                      type={showFormPassword ? 'text' : 'password'}
+                      required
+                      value={fullUserForm.confirmPassword}
+                      onChange={e => { setFullUserForm({ ...fullUserForm, confirmPassword: e.target.value }); clearFieldError('confirmPassword'); }}
+                      className={`${inputClass} ${fieldErrors.confirmPassword ? '!border-red-500 !ring-2 !ring-red-200 dark:!ring-red-900/40' : ''}`}
+                      placeholder="Re-enter temporary password"
+                    />
+                    <FieldError message={fieldErrors.confirmPassword} />
                   </div>
+                </div>
+
+                <div className="pt-1">
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fullUserForm.isActive}
+                      onChange={e => setFullUserForm({ ...fullUserForm, isActive: e.target.checked })}
+                      className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                    />
+                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                      Account Active Immediately
+                    </span>
+                  </label>
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    User will be required to change this temporary password upon first login.
+                  </p>
                 </div>
               </div>
 
               {/* Inline Feedback Next to Submit */}
               {formError && (
-                <ErrorBanner title="Submission Failed" message={formError} onDismiss={() => setFormError('')} />
+                <ErrorBanner title="Validation / Submission Error" message={formError} onDismiss={() => setFormError('')} />
               )}
               {successMsg && (
                 <div role="status" className="flex items-center gap-2.5 p-3.5 bg-green-50 dark:bg-green-950/50 border border-green-300 dark:border-green-700 text-green-800 dark:text-green-200 rounded-xl text-xs font-semibold">
@@ -1114,12 +1586,13 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                   type="button"
                   onClick={() => {
                     setFullUserForm({
-                      firstName: '', lastName: '', email: '', password: '',
+                      firstName: '', lastName: '', email: '', password: '', confirmPassword: '',
                       role: 'doctor', phone: '', gender: 'male', address: '',
                       emergencyContact: '', departmentId: '', specialization: 'General Physician',
                       qualification: 'MD', licenseNumber: '', experienceYears: '3',
                       consultationFee: '250', isActive: true
                     });
+                    setFieldErrors({});
                     setFormError('');
                   }}
                   className="w-full sm:w-auto px-5 py-3 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer"
@@ -1415,17 +1888,17 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
       {/* ── MODALS ── */}
 
       {/* Add / Edit Staff Profile & Account Modal */}
-      {showUserModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+      {showUserModal && createPortal(
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-[120] p-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100 dark:border-gray-700">
               <h3 className="font-bold text-base text-gray-900 dark:text-white">
                 {editingUser ? 'Update Staff Profile & Credentials' : 'Add New Staff Member'}
               </h3>
-              <button onClick={() => setShowUserModal(false)} className="text-gray-400 hover:text-gray-600 cursor-pointer"><X className="w-5 h-5" /></button>
+              <button onClick={() => { setShowUserModal(false); setEditFieldErrors({}); }} className="text-gray-400 hover:text-gray-600 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
-            {formError && <p className="text-xs text-red-500 mb-3 bg-red-50 p-2.5 rounded-xl border border-red-200">{formError}</p>}
-            <form onSubmit={handleUserSubmit} className="space-y-4">
+            {formError && <p className="text-xs text-red-600 dark:text-red-400 mb-3 bg-red-50 dark:bg-red-950/40 p-2.5 rounded-xl border border-red-200 dark:border-red-900 font-semibold">{formError}</p>}
+            <form noValidate onSubmit={handleUserSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">First Name *</label>
@@ -1433,10 +1906,11 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                     type="text"
                     required
                     value={userForm.firstName}
-                    onChange={e => setUserForm({ ...userForm, firstName: e.target.value })}
-                    className={inputClass}
+                    onChange={e => { setUserForm({ ...userForm, firstName: e.target.value }); clearEditFieldError('firstName'); }}
+                    className={`${inputClass} ${editFieldErrors.firstName ? '!border-red-500' : ''}`}
                     placeholder="First name"
                   />
+                  <FieldError message={editFieldErrors.firstName} />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Last Name *</label>
@@ -1444,27 +1918,37 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                     type="text"
                     required
                     value={userForm.lastName}
-                    onChange={e => setUserForm({ ...userForm, lastName: e.target.value })}
-                    className={inputClass}
+                    onChange={e => { setUserForm({ ...userForm, lastName: e.target.value }); clearEditFieldError('lastName'); }}
+                    className={`${inputClass} ${editFieldErrors.lastName ? '!border-red-500' : ''}`}
                     placeholder="Last name"
                   />
+                  <FieldError message={editFieldErrors.lastName} />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Email Address *</label>
-                  <input type="email" required value={userForm.email} onChange={e => setUserForm({ ...userForm, email: e.target.value })} className={inputClass} disabled={!!editingUser} />
+                  <input
+                    type="email"
+                    required
+                    value={userForm.email}
+                    onChange={e => { setUserForm({ ...userForm, email: e.target.value }); clearEditFieldError('email'); }}
+                    className={`${inputClass} ${editFieldErrors.email ? '!border-red-500' : ''}`}
+                    disabled={!!editingUser}
+                  />
+                  <FieldError message={editFieldErrors.email} />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Phone Number</label>
                   <input
-                    type="text"
+                    type="tel"
                     value={userForm.phone}
-                    onChange={e => setUserForm({ ...userForm, phone: e.target.value })}
-                    className={inputClass}
+                    onChange={e => { setUserForm({ ...userForm, phone: e.target.value }); clearEditFieldError('phone'); }}
+                    className={`${inputClass} ${editFieldErrors.phone ? '!border-red-500' : ''}`}
                     placeholder="+251 9..."
                   />
+                  <FieldError message={editFieldErrors.phone} />
                 </div>
               </div>
 
@@ -1482,7 +1966,7 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                   <select
                     required
                     value={userForm.role}
-                    onChange={e => setUserForm({ ...userForm, role: e.target.value })}
+                    onChange={e => { setUserForm({ ...userForm, role: e.target.value }); clearEditFieldError('role'); }}
                     className={inputClass}
                     disabled={editingUser?.id === currentUser?.id}
                   >
@@ -1490,6 +1974,7 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                       <option key={role} value={role}>{formatRoleLabel(role)}</option>
                     ))}
                   </select>
+                  <FieldError message={editFieldErrors.role} />
                 </div>
               </div>
 
@@ -1499,20 +1984,22 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                   <input
                     type="text"
                     value={userForm.address}
-                    onChange={e => setUserForm({ ...userForm, address: e.target.value })}
-                    className={inputClass}
+                    onChange={e => { setUserForm({ ...userForm, address: e.target.value }); clearEditFieldError('address'); }}
+                    className={`${inputClass} ${editFieldErrors.address ? '!border-red-500' : ''}`}
                     placeholder="City / Subcity / Woreda"
                   />
+                  <FieldError message={editFieldErrors.address} />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Emergency Contact</label>
                   <input
                     type="text"
                     value={userForm.emergencyContact}
-                    onChange={e => setUserForm({ ...userForm, emergencyContact: e.target.value })}
-                    className={inputClass}
+                    onChange={e => { setUserForm({ ...userForm, emergencyContact: e.target.value }); clearEditFieldError('emergencyContact'); }}
+                    className={`${inputClass} ${editFieldErrors.emergencyContact ? '!border-red-500' : ''}`}
                     placeholder="Name & phone"
                   />
+                  <FieldError message={editFieldErrors.emergencyContact} />
                 </div>
               </div>
 
@@ -1529,15 +2016,50 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Specialization</label>
-                    <input type="text" value={userForm.specialization} onChange={e => setUserForm({ ...userForm, specialization: e.target.value })} className={inputClass} placeholder="e.g. Pediatrics" />
+                    <input
+                      type="text"
+                      value={userForm.specialization}
+                      onChange={e => { setUserForm({ ...userForm, specialization: e.target.value }); clearEditFieldError('specialization'); }}
+                      className={`${inputClass} ${editFieldErrors.specialization ? '!border-red-500' : ''}`}
+                      placeholder="e.g. Pediatrics"
+                    />
+                    <FieldError message={editFieldErrors.specialization} />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Qualification</label>
-                    <input type="text" value={userForm.qualification} onChange={e => setUserForm({ ...userForm, qualification: e.target.value })} className={inputClass} placeholder="e.g. MD" />
+                    <input
+                      type="text"
+                      value={userForm.qualification}
+                      onChange={e => { setUserForm({ ...userForm, qualification: e.target.value }); clearEditFieldError('qualification'); }}
+                      className={`${inputClass} ${editFieldErrors.qualification ? '!border-red-500' : ''}`}
+                      placeholder="e.g. MD"
+                    />
+                    <FieldError message={editFieldErrors.qualification} />
                   </div>
                   <div>
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">License Number</label>
+                    <input
+                      type="text"
+                      value={userForm.licenseNumber}
+                      onChange={e => { setUserForm({ ...userForm, licenseNumber: e.target.value }); clearEditFieldError('licenseNumber'); }}
+                      className={`${inputClass} ${editFieldErrors.licenseNumber ? '!border-red-500' : ''}`}
+                      placeholder="e.g. ETH-DOC-12345"
+                    />
+                    <FieldError message={editFieldErrors.licenseNumber} />
+                  </div>
+                  <div className="sm:col-span-2">
                     <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Consultation Fee (ETB)</label>
-                    <input type="number" min="0" step="10" value={userForm.consultationFee} onChange={e => setUserForm({ ...userForm, consultationFee: e.target.value })} className={inputClass} placeholder="250" />
+                    <input
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="10"
+                      value={userForm.consultationFee}
+                      onChange={e => { setUserForm({ ...userForm, consultationFee: e.target.value }); clearEditFieldError('consultationFee'); }}
+                      className={`${inputClass} ${editFieldErrors.consultationFee ? '!border-red-500' : ''}`}
+                      placeholder="250"
+                    />
+                    <FieldError message={editFieldErrors.consultationFee} />
                   </div>
                 </div>
               )}
@@ -1545,12 +2067,29 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               {!editingUser ? (
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Password *</label>
-                  <input type="password" required value={userForm.password} onChange={e => setUserForm({ ...userForm, password: e.target.value })} className={inputClass} />
+                  <input
+                    type="password"
+                    required
+                    value={userForm.password}
+                    onChange={e => { setUserForm({ ...userForm, password: e.target.value }); clearEditFieldError('password'); }}
+                    className={`${inputClass} ${editFieldErrors.password ? '!border-red-500' : ''}`}
+                    placeholder="Min. 8 chars (A–Z, a–z, 0–9)"
+                  />
+                  <PasswordStrengthChecklist password={userForm.password} />
+                  <FieldError message={editFieldErrors.password} />
                 </div>
               ) : (
                 <div>
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">New Password (leave blank to keep current)</label>
-                  <input type="password" value={userForm.password} onChange={e => setUserForm({ ...userForm, password: e.target.value })} className={inputClass} placeholder="Optional new password" />
+                  <input
+                    type="password"
+                    value={userForm.password}
+                    onChange={e => { setUserForm({ ...userForm, password: e.target.value }); clearEditFieldError('password'); }}
+                    className={`${inputClass} ${editFieldErrors.password ? '!border-red-500' : ''}`}
+                    placeholder="Optional new password (min. 8 chars)"
+                  />
+                  {userForm.password && <PasswordStrengthChecklist password={userForm.password} />}
+                  <FieldError message={editFieldErrors.password} />
                 </div>
               )}
 
@@ -1567,7 +2106,7 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               </div>
 
               <div className="flex gap-3 pt-2">
-                <button type="button" onClick={() => setShowUserModal(false)} className="flex-1 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer">Cancel</button>
+                <button type="button" onClick={() => { setShowUserModal(false); setEditFieldErrors({}); }} className="flex-1 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer">Cancel</button>
                 <button type="submit" className="flex-1 py-2.5 bg-primary text-primary-foreground rounded-xl text-xs font-bold hover:bg-blue-700 transition-all cursor-pointer">{editingUser ? 'Save Staff Profile' : 'Create Staff'}</button>
               </div>
 
@@ -1591,12 +2130,13 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               )}
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Deactivate Staff Account Confirmation Modal */}
-      {deactivateTarget && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+      {deactivateTarget && createPortal(
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-[120] p-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl border border-border w-full max-w-md p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -1636,41 +2176,77 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       
 
       {/* Reset Password Modal */}
-      {showResetModal && selectedUser && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+      {showResetModal && selectedUser && createPortal(
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-[120] p-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl w-full max-w-sm p-6">
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100 dark:border-gray-700">
               <h3 className="font-bold text-base text-gray-900 dark:text-white">Reset User Password</h3>
-              <button onClick={() => setShowResetModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
+              <button onClick={() => setShowResetModal(false)} className="text-gray-400 hover:text-gray-600 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
             <p className="text-xs text-gray-500 mb-4">Setting new password for user: <strong>{selectedUser.email}</strong></p>
-            <form onSubmit={handleResetPassword} className="space-y-4">
+            {resetError && (
+              <p role="alert" className="text-xs text-red-600 dark:text-red-400 mb-3 bg-red-50 dark:bg-red-950/40 p-2.5 rounded-xl border border-red-200 dark:border-red-900 font-semibold">
+                {resetError}
+              </p>
+            )}
+            <form noValidate onSubmit={handleResetPassword} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">New Password *</label>
-                <input type="password" required minLength={6} value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="Min. 6 characters" className={inputClass} />
+                <div className="relative">
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={newPassword}
+                    onChange={e => { setNewPassword(e.target.value); setResetError(''); }}
+                    placeholder="Min. 8 chars (A–Z, a–z, 0–9)"
+                    className={`${inputClass} pr-10`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPassword(v => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                  >
+                    {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <PasswordStrengthChecklist password={newPassword} />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Confirm New Password *</label>
+                <input
+                  type={showResetPassword ? 'text' : 'password'}
+                  required
+                  value={confirmNewPassword}
+                  onChange={e => { setConfirmNewPassword(e.target.value); setResetError(''); }}
+                  placeholder="Re-enter new password"
+                  className={inputClass}
+                />
               </div>
               <div className="flex gap-3">
-                <button type="button" onClick={() => setShowResetModal(false)} className="flex-1 py-2.5 border border-gray-200 rounded-xl text-xs font-bold text-gray-600 hover:bg-gray-50">Cancel</button>
-                <button type="submit" className="flex-1 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all">Reset Password</button>
+                <button type="button" onClick={() => setShowResetModal(false)} className="flex-1 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer">Cancel</button>
+                <button type="submit" className="flex-1 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all cursor-pointer">Reset Password</button>
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Audit Log Modal */}
-      {selectedAuditLog && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+      {selectedAuditLog && createPortal(
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-[120] p-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl w-full max-w-lg p-6">
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100 dark:border-gray-700">
               <h3 className="font-bold text-base text-gray-900 dark:text-white">Audit Entry #{selectedAuditLog.id}</h3>
-              <button onClick={() => setSelectedAuditLog(null)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
+              <button onClick={() => setSelectedAuditLog(null)} className="text-gray-400 hover:text-gray-600 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
             <div className="space-y-3 text-xs">
               <div><span className="font-bold text-gray-500">Action:</span> <span className="font-mono text-purple-600 font-bold">{selectedAuditLog.action}</span></div>
@@ -1686,37 +2262,41 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
                 <pre className="p-2.5 bg-gray-50 dark:bg-gray-900 rounded-xl font-mono text-[10px] overflow-x-auto">{JSON.stringify(selectedAuditLog.new_values, null, 2) || 'None'}</pre>
               </div>
             </div>
-            <button onClick={() => setSelectedAuditLog(null)} className="w-full mt-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 font-bold text-xs rounded-xl">
+            <button onClick={() => setSelectedAuditLog(null)} className="w-full mt-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 font-bold text-xs rounded-xl cursor-pointer">
               Close
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
       {/* Telegram Link Modal */}
-      {showTelegramModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+      {showTelegramModal && createPortal(
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-[120] p-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl w-full max-w-md p-6">
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100 dark:border-gray-700">
               <h3 className="font-bold text-base text-gray-900 dark:text-white flex items-center gap-2">
                 <Send className="w-5 h-5 text-blue-500" /> Generate Telegram Link Code
               </h3>
-              <button onClick={() => setShowTelegramModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
+              <button onClick={() => { setShowTelegramModal(false); setTelegramError(''); }} className="text-gray-400 hover:text-gray-600 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
-            <form onSubmit={handleGenerateTelegramCode} className="space-y-4">
+            <form noValidate onSubmit={handleGenerateTelegramCode} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Patient ID *</label>
                 <input
                   type="number"
+                  min="1"
+                  step="1"
                   required
                   placeholder="Enter patient database ID (e.g. 1)"
                   value={telegramPatientId}
-                  onChange={e => setTelegramPatientId(e.target.value)}
-                  className={inputClass}
+                  onChange={e => { setTelegramPatientId(e.target.value); setTelegramError(''); }}
+                  className={`${inputClass} ${telegramError ? '!border-red-500' : ''}`}
                 />
+                <FieldError message={telegramError} />
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all"
+                className="w-full py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all cursor-pointer"
               >
                 Generate 6-Digit Telegram Link Code
               </button>
@@ -1732,7 +2312,8 @@ const AdminPage: React.FC<AdminPageProps> = ({ initialTab }) => {
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
     </RoleGuard>

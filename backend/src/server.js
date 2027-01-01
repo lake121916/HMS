@@ -173,6 +173,7 @@ app.use('/api/cashier', require('./routes/cashier'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/ai', require('./routes/ai'));
 app.use('/api/reports', require('./routes/reports'));
+app.use('/api/admin/backups', auditLog, require('./routes/backups'));
 app.use('/api/admin', require('./routes/superAdminDashboard'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/medical-director', require('./routes/medicalDirector'));

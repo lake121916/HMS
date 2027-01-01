@@ -4,6 +4,7 @@ const { sendSuccess, sendError, handleAsync } = require('../utils/response');
 const patientQrService = require('../services/patientQrService');
 const socketService = require('../services/socketService');
 const { notifyRoles, resolvePatientSummary } = require('../services/notificationService');
+const { assignEmergencyToDepartment, notifyEmergencyArrival } = require('../utils/emergencyRouting');
 const { writeAuditLog } = require('../utils/auditLogger');
 const {
   claimIdempotencyKey,
@@ -625,9 +626,14 @@ const registerPatient = handleAsync(async (req, res) => {
 
         if (pathway === 'emergency') {
           try {
+            await assignEmergencyToDepartment(client, {
+              encounterId: initialEncounter.id,
+              assignedBy: req.user.id,
+              notes: 'Auto-routed on emergency arrival directly to Emergency Department doctor queue'
+            });
             const alertReason = chief_complaint
               ? String(chief_complaint).trim()
-              : `Emergency ${patientRow.temporary_mrn || patientQrService.formatMrn(patientRow.id)} arrival — immediate triage required`;
+              : `Emergency ${patientRow.temporary_mrn || patientQrService.formatMrn(patientRow.id)} arrival — routed to Emergency Doctor`;
             const alRes = await client.query(
               `INSERT INTO emergency_alerts (encounter_id, patient_id, priority, reason, status, created_by)
                VALUES ($1, $2, 'emergency', $3, 'active', $4) RETURNING *`,
@@ -665,19 +671,13 @@ const registerPatient = handleAsync(async (req, res) => {
       const displayName = patientRow.temporary_mrn
         ? `${patientRow.temporary_mrn} (${patientRow.first_name} ${patientRow.last_name})`
         : `${patientRow.first_name} ${patientRow.last_name}`.trim();
-      notifyRoles({
-        roles: ['nurse', 'doctor', 'hospital_manager'],
+      notifyEmergencyArrival(pool, {
+        encounterId: initialEncounter.id,
+        encounterNumber: initialEncounter.encounter_number,
         patientId: patientRow.id,
-        type: 'alert',
-        title: 'Emergency Patient Sent to Triage',
-        message: `${displayName} (${initialEncounter.encounter_number}) arrived via Emergency Intake (fees deferred) and is waiting in Emergency Triage.`,
-        metadata: {
-          encounter_id: initialEncounter.id,
-          encounter_number: initialEncounter.encounter_number,
-          priority: 'emergency',
-          temporary_mrn: patientRow.temporary_mrn || null,
-          stage: 'triage'
-        },
+        displayName,
+        temporaryMrn: patientRow.temporary_mrn || null,
+        chiefComplaint: chief_complaint ? String(chief_complaint).trim() : null,
         excludeUserId: req.user.id
       }).catch(() => {});
     }

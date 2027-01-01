@@ -35,6 +35,7 @@ const {
   resolvePatientSummary
 } = require('../services/notificationService');
 const patientAssignment = require('../services/patientAssignmentService');
+const { assignEmergencyToDepartment, notifyEmergencyArrival } = require('../utils/emergencyRouting');
 const { writeAuditLog } = require('../utils/auditLogger');
 const {
   claimIdempotencyKey,
@@ -87,8 +88,8 @@ const CANONICAL_STATUSES = [
 
 const ALLOWED_TRANSITIONS = {
   'REGISTERED': ['WAITING_FOR_TRIAGE', 'IN_TRIAGE'],
-  'WAITING_FOR_TRIAGE': ['IN_TRIAGE', 'WAITING_FOR_VITALS', 'WAITING_FOR_CONSULTATION', 'TRIAGE_COMPLETED'],
-  'IN_TRIAGE': ['WAITING_FOR_VITALS', 'WAITING_FOR_CONSULTATION', 'TRIAGE_COMPLETED', 'WAITING_FOR_OPD_COORDINATOR'],
+  'WAITING_FOR_TRIAGE': ['IN_TRIAGE', 'WAITING_FOR_VITALS', 'WAITING_FOR_CONSULTATION', 'TRIAGE_COMPLETED', 'IN_CONSULTATION'],
+  'IN_TRIAGE': ['WAITING_FOR_VITALS', 'WAITING_FOR_CONSULTATION', 'TRIAGE_COMPLETED', 'WAITING_FOR_OPD_COORDINATOR', 'IN_CONSULTATION'],
   'WAITING_FOR_VITALS': ['RECORDING_VITALS', 'VITALS_COMPLETED', 'WAITING_FOR_OPD_COORDINATOR'],
   'RECORDING_VITALS': ['VITALS_COMPLETED', 'WAITING_FOR_OPD_COORDINATOR'],
   'VITALS_COMPLETED': ['WAITING_FOR_OPD_COORDINATOR', 'DEPARTMENT_ASSIGNED', 'DOCTOR_ASSIGNED', 'WAITING_FOR_CONSULTATION'],
@@ -291,13 +292,18 @@ router.post('/', authenticate, authorize('receptionist', 'admin', 'super_admin')
 
     if (isEmergencyCheckIn) {
       try {
+        await assignEmergencyToDepartment(client, {
+          encounterId: encounter.id,
+          assignedBy: req.user.id,
+          notes: 'Auto-routed on emergency check-in directly to Emergency Department doctor queue'
+        });
         await client.query(
           `INSERT INTO emergency_alerts (encounter_id, patient_id, priority, reason, status, created_by)
            VALUES ($1, $2, 'emergency', $3, 'active', $4)`,
           [
             encounter.id,
             encounter.patient_id,
-            req.body?.chief_complaint || `Emergency check-in (${encounter.encounter_number}) — immediate triage`,
+            req.body?.chief_complaint || `Emergency check-in (${encounter.encounter_number}) — routed to Emergency Doctor`,
             req.user.id
           ]
         );
@@ -326,13 +332,12 @@ router.post('/', authenticate, authorize('receptionist', 'admin', 'super_admin')
     const patientName = `${pat.rows[0].first_name || ''} ${pat.rows[0].last_name || ''}`.trim() || `Patient #${encounter.patient_id}`;
     const encLabel = encounter.encounter_number || `#${encounter.id}`;
     if (isEmergencyCheckIn) {
-      notifyRoles({
-        roles: ['nurse', 'doctor', 'hospital_manager'],
+      notifyEmergencyArrival(pool, {
+        encounterId: encounter.id,
+        encounterNumber: encounter.encounter_number,
         patientId: encounter.patient_id,
-        type: 'alert',
-        title: 'Emergency Patient Sent to Triage',
-        message: `${patientName} (${encLabel}) checked in as EMERGENCY (fees deferred) and is waiting in Emergency Triage.`,
-        metadata: { encounter_id: encounter.id, encounter_number: encounter.encounter_number, priority: 'emergency', stage: 'triage' },
+        displayName: patientName,
+        chiefComplaint: req.body?.chief_complaint ? String(req.body.chief_complaint).trim() : null,
         excludeUserId: req.user.id
       }).catch(() => {});
     } else if (autoInvoice) {
@@ -1385,11 +1390,20 @@ router.get('/doctor-queue', authenticate,
   try {
     let doctorId = req.query.doctor_id ? parseInt(String(req.query.doctor_id), 10) : null;
     let doctorDeptId = null;
+    let isEmergencyDoctor = false;
 
     if (req.user.role === 'doctor') {
-      const doc = await pool.query('SELECT id, department_id FROM doctors WHERE user_id = $1', [req.user.id]);
+      const doc = await pool.query(
+        `SELECT d.id, d.department_id, d.specialization, dep.name AS department_name
+         FROM doctors d
+         LEFT JOIN departments dep ON dep.id = d.department_id
+         WHERE d.user_id = $1`,
+        [req.user.id]
+      );
       doctorId = doc.rows[0]?.id || null;
       doctorDeptId = doc.rows[0]?.department_id || null;
+      isEmergencyDoctor = /emerg/i.test(String(doc.rows[0]?.department_name || '')) ||
+        /emerg/i.test(String(doc.rows[0]?.specialization || ''));
       if (!doctorId) {
         return res.json({ success: true, data: { encounters: [] } });
       }
@@ -1445,6 +1459,10 @@ router.get('/doctor-queue', authenticate,
       WHERE (
         UPPER(pe.status) IN ('WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR', 'IN_CONSULTATION')
         OR (
+          LOWER(COALESCE(pe.encounter_type, '')) = 'emergency'
+          AND UPPER(COALESCE(pe.status, '')) NOT IN ('COMPLETED', 'DISCHARGED', 'CANCELLED', 'PAID', 'NO_SHOW', 'TRANSFERRED')
+        )
+        OR (
           adm.id IS NOT NULL
           AND UPPER(pe.status) NOT IN ('COMPLETED', 'DISCHARGED', 'CANCELLED', 'PAID', 'NO_SHOW')
         )
@@ -1453,8 +1471,11 @@ router.get('/doctor-queue', authenticate,
 
     const orderBy = `
       ORDER BY
-        CASE COALESCE(LOWER(ta.priority),'normal')
-          WHEN 'emergency' THEN 1 WHEN 'critical' THEN 1 WHEN 'urgent' THEN 2 ELSE 3
+        CASE
+          WHEN LOWER(COALESCE(pe.encounter_type, '')) = 'emergency' THEN 0
+          WHEN COALESCE(LOWER(ta.priority),'normal') IN ('resuscitation', 'emergency', 'critical') THEN 1
+          WHEN COALESCE(LOWER(ta.priority),'normal') = 'urgent' THEN 2
+          ELSE 3
         END,
         pe.updated_at ASC
     `;
@@ -1467,15 +1488,21 @@ router.get('/doctor-queue', authenticate,
            ea.doctor_id = $1
            OR (
              ea.doctor_id IS NULL
+             AND LOWER(COALESCE(pe.encounter_type, '')) = 'emergency'
              AND (
-               LOWER(COALESCE(ta.priority, '')) IN ('emergency', 'critical', 'resuscitation')
-               OR LOWER(COALESCE(pe.encounter_type, '')) = 'emergency'
+               $3::boolean = true
+               OR ($2::int IS NOT NULL AND ea.department_id = $2::int)
+               OR ea.department_id IS NULL
              )
+           )
+           OR (
+             ea.doctor_id IS NULL
+             AND LOWER(COALESCE(ta.priority, '')) IN ('emergency', 'critical', 'resuscitation')
              AND ($2::int IS NULL OR ea.department_id IS NULL OR ea.department_id = $2::int)
            )
          )
          ${orderBy}`,
-        [doctorId, doctorDeptId]
+        [doctorId, doctorDeptId, isEmergencyDoctor]
       );
     } else {
       result = await pool.query(`${baseQuery} ${orderBy}`);
@@ -1508,7 +1535,11 @@ router.post('/:id/start-consultation', authenticate,
     if (!enc.rows.length) return res.status(404).json({ success: false, message: 'Not found' });
     
     const curStatus = (enc.rows[0].status || '').toUpperCase();
-    if (!['WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR', 'IN_CONSULTATION'].includes(curStatus)) {
+    const isEmergencyEncounter = String(enc.rows[0].encounter_type || '').toLowerCase() === 'emergency';
+    const allowedStartStatuses = isEmergencyEncounter
+      ? ['REGISTERED', 'WAITING_FOR_TRIAGE', 'IN_TRIAGE', 'WAITING_FOR_VITALS', 'RECORDING_VITALS', 'VITALS_COMPLETED', 'WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR', 'IN_CONSULTATION']
+      : ['WAITING_FOR_CONSULTATION', 'WAITING_FOR_DOCTOR', 'IN_CONSULTATION'];
+    if (!allowedStartStatuses.includes(curStatus)) {
       return res.status(400).json({ success: false, message: `Cannot start consultation from: ${enc.rows[0].status}` });
     }
 
@@ -1525,6 +1556,26 @@ router.post('/:id/start-consultation', authenticate,
        ON CONFLICT (encounter_id) DO UPDATE SET status = 'in_progress', updated_at = NOW()`,
       [req.params.id, enc.rows[0].patient_id, doctorId]
     );
+
+    // For emergency arrivals, also lock doctor ownership in encounter_assignments if unassigned
+    if (isEmergencyEncounter && doctorId) {
+      const assignCheck = await client.query(
+        `SELECT id, doctor_id FROM encounter_assignments WHERE encounter_id = $1 LIMIT 1`,
+        [req.params.id]
+      );
+      if (assignCheck.rows.length && !assignCheck.rows[0].doctor_id) {
+        await client.query(
+          `UPDATE encounter_assignments SET doctor_id = $1, assigned_by = $2, assigned_at = NOW() WHERE id = $3`,
+          [doctorId, req.user.id, assignCheck.rows[0].id]
+        );
+      } else if (!assignCheck.rows.length) {
+        await client.query(
+          `INSERT INTO encounter_assignments (encounter_id, department_id, doctor_id, assigned_by, notes, assigned_at)
+           VALUES ($1, (SELECT id FROM departments WHERE LOWER(name) LIKE '%emerg%' ORDER BY id ASC LIMIT 1), $2, $3, 'Claimed directly by Emergency Doctor', NOW())`,
+          [req.params.id, doctorId, req.user.id]
+        );
+      }
+    }
 
     await transitionStatus(client, req.params.id, 'IN_CONSULTATION', req.user.id, 'Doctor started active consultation');
     await client.query('COMMIT');
@@ -2058,7 +2109,11 @@ router.get('/:id', authenticate, async (req, res) => {
 // ══════════════════════════════════════════════════════════════
 router.get('/', authenticate, async (req, res) => {
   try {
-    const { status, patient_id, limit = 50, offset = 0 } = req.query;
+    const { status, patient_id } = req.query;
+    const rawLimit = parseInt(String(req.query.limit ?? '100'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 100;
+    const rawOffset = parseInt(String(req.query.offset ?? '0'), 10);
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
     let where = 'WHERE 1=1';
     const params = [];
     let idx = 1;
@@ -2137,13 +2192,29 @@ router.get('/', authenticate, async (req, res) => {
       LIMIT $${idx++} OFFSET $${idx++}
     `, [...params, limit, offset]);
 
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS total
+       FROM patient_encounters pe
+       LEFT JOIN LATERAL (
+         SELECT doctor_id FROM encounter_assignments
+         WHERE encounter_id = pe.id
+         ORDER BY id DESC
+         LIMIT 1
+       ) ea ON true
+       ${where}`,
+      params
+    );
+
     res.json({
       success: true,
       data: {
         encounters: result.rows.map(r => ({
           ...r,
           status: String(r.status || '').trim().toLowerCase()
-        }))
+        })),
+        total: countRes.rows[0]?.total || 0,
+        limit,
+        offset
       }
     });
   } catch (err) {

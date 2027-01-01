@@ -32,7 +32,7 @@ import {
   Palette, Sun, Moon,
   UserCheck, Building2, Receipt, Package, Scan,
   ChevronLeft, ChevronRight, ChevronDown, Lock, ArrowLeftRight,
-  Baby, GraduationCap, BookOpen, Landmark, History, ClipboardList, Upload, Siren, CalendarCheck2
+  Baby, GraduationCap, BookOpen, Landmark, History, ClipboardList, Siren, CalendarCheck2
 } from 'lucide-react';
 
 export interface NavItem {
@@ -483,7 +483,6 @@ export const GlobalNavigation: React.FC<GlobalNavigationProps> = ({ children }) 
           { id: 'radtech_requests', name: 'Imaging Requests', href: '/radiology/requests', icon: ClipboardList, group: 'Daily Workbench', translationKey: 'nav.radiology_requests' },
           { id: 'radtech_worklist', name: 'Imaging Worklist', href: '/radiology/worklist', icon: Scan, group: 'Daily Workbench', translationKey: 'nav.radiology_worklist' },
           { id: 'radtech_scheduling', name: 'Appointments & Scheduling', href: '/radiology/scheduling', icon: Calendar, group: 'Daily Workbench', translationKey: 'nav.radiology_scheduling' },
-          { id: 'radtech_uploads', name: 'Imaging Uploads', href: '/radiology/uploads', icon: Upload, group: 'Records & Schedule', translationKey: 'nav.radiology_uploads' },
           { id: 'radtech_history', name: 'Imaging History', href: '/radiology/history', icon: History, group: 'Records & Schedule', translationKey: 'nav.radiology_history' },
           { id: 'shifts', name: 'Staff Shifts & Roster', href: '/shifts', icon: Clock, group: 'Duty & Account', translationKey: 'nav.shifts' }
         ];
